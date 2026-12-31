@@ -61,6 +61,10 @@ Merged into `main` since 0.9.24; no release has been built from these yet.
   on 16+ logical CPUs / 32 GiB+ RAM instead of the launcher's 4/4/2 pins (PR #50); and 1440p/2160p Auto resolution
   suggestions clamped to the screen (PR #51, coordinated with PR #44's presets). Unit tests pass; GPU validation pending.
   Not merged, not in a release.
+- XeSS frame generation at 3x and 4x on NVIDIA/AMD (draft PR #63): lifts Intel's 2x cap in memory on the bundled
+  `libxess_fg.dll` 1.3.1.78 build and paces the extra frames; launcher/settings text, F9 badge and docs updated.
+  Unit tests and byte-pattern checks pass; no live GPU run yet, and F10 changes still need a restart. Not merged,
+  not in a release.
 
 ## 0.9.24 (31 December 2026)
 
