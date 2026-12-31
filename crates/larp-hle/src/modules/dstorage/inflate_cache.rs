@@ -282,6 +282,7 @@ fn inflate_uninit(source: &[u8], data: &mut Vec<u8>, size: usize) -> Result<(), 
 
 fn budget_mb(ram: Option<u64>) -> usize {
     match ram {
+        Some(128..) => 1536,
         Some(48..) => 768,
         Some(24..) => 512,
         Some(15..) => 192,
@@ -1651,6 +1652,14 @@ pub(super) mod tests {
         cache.insert(key(3), Arc::new(vec![0; 9]), 8, &mut Vec::new());
         assert!(cache.get(&key(1)).is_some());
         assert_eq!(budget_mb(Some(8)), 0);
+        assert_eq!(budget_mb(None), 0);
+        assert_eq!(budget_mb(Some(14)), 0);
+        assert_eq!(budget_mb(Some(15)), 192);
+        assert_eq!(budget_mb(Some(47)), 512);
+        assert_eq!(budget_mb(Some(48)), 768);
+        assert_eq!(budget_mb(Some(127)), 768);
+        assert_eq!(budget_mb(Some(128)), 1536);
+        assert_eq!(budget_mb(Some(256)), 1536);
     }
 
     #[test]

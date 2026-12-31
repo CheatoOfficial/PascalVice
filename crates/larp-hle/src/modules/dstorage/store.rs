@@ -25,7 +25,8 @@
 //!
 //! Entries are written by one thread from a queue of at most 256 MiB of
 //! decoded bytes; a result that does not fit is not stored (counted). The
-//! BCPack budget is `LARP_DSTORAGE_CACHE_GB` (16 GiB by default). Plain
+//! BCPack budget is `LARP_DSTORAGE_CACHE_GB` (16, 32 or 64 GiB by default:
+//! 16 up to 32 GiB of installed RAM, 32 up to 64 GiB, 64 above). Plain
 //! zlib has a separate `LARP_DSTORAGE_ZLIB_CAP_MB` budget (up to 4096 MiB
 //! by default; none while it is not kept, so the pairs an earlier run left
 //! are removed at startup). Only the writer rotates segments, evicting the
@@ -78,6 +79,15 @@ const QUEUE_BYTES: u64 = 256 << 20;
 const ZLIB_STORE_MIN_BYTES: u32 = 16 * 1024;
 const DEFAULT_CAP_GB: u64 = 16;
 const DEFAULT_ZLIB_CAP_MB: u64 = 4096;
+
+/// The BCPack default grows with installed RAM; the disk floor still trims it.
+fn default_cap_gb(ram_gib: Option<u64>) -> u64 {
+    match ram_gib {
+        Some(gb) if gb > 64 => 64,
+        Some(gb) if gb > 32 => 32,
+        _ => DEFAULT_CAP_GB,
+    }
+}
 const LOW_RAM_LIMIT_BYTES: u64 = 16 << 30;
 const SEGMENT_BYTES: u64 = 256 << 20;
 // Allow for allocation rounding on both the data and index files.
@@ -463,7 +473,8 @@ fn disk_budget(free: u64, floor: u64) -> u64 {
 /// store is read on a thread of its own; until it is, nothing is served.
 pub(crate) fn open(dir: PathBuf) {
     let cap = parse_cap_bytes(std::env::var("LARP_DSTORAGE_CACHE_GB").ok().as_deref());
-    let mut store = Store::new(&dir, cap.unwrap_or(DEFAULT_CAP_GB << 30));
+    let default_gb = default_cap_gb(super::total_ram_gib());
+    let mut store = Store::new(&dir, cap.unwrap_or(default_gb << 30));
     store.auto_bcpack_cap = cap.is_none();
     store.configure_zlib(
         std::env::var("LARP_DSTORAGE_STORE_ZLIB").ok().as_deref(),
@@ -2495,6 +2506,12 @@ mod tests {
     #[test]
     fn automatic_limits_and_explicit_budgets_are_independent() {
         assert_eq!(DEFAULT_CAP_GB, 16);
+        assert_eq!(default_cap_gb(None), 16);
+        assert_eq!(default_cap_gb(Some(32)), 16);
+        assert_eq!(default_cap_gb(Some(33)), 32);
+        assert_eq!(default_cap_gb(Some(64)), 32);
+        assert_eq!(default_cap_gb(Some(65)), 64);
+        assert_eq!(default_cap_gb(Some(256)), 64);
         assert_eq!(parse_cap_bytes(Some("256")), Some(256 << 30));
         assert_eq!(default_zlib_cap(0, 100 << 30, 12 << 30), 4 << 30);
         assert_eq!(default_zlib_cap(2 << 30, 9 << 30, 12 << 30), 0);
