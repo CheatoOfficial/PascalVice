@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+use windows::Win32::Graphics::Direct3D::{
+    D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_12_0,
+};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
@@ -4308,10 +4310,7 @@ fn checked_device(
     }
     // SAFETY: a hardware adapter and feature buffers of the indicated sizes.
     unsafe {
-        let mut device: Option<ID3D12Device> = None;
-        D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, &mut device)
-            .inspect_err(|error| tracing::warn!(%error, "host device: D3D12CreateDevice failed"))?;
-        let device = device.ok_or_else(windows::core::Error::empty)?;
+        let device = create_host_device(adapter)?;
         let mut sm = D3D12_FEATURE_DATA_SHADER_MODEL { HighestShaderModel: D3D_SHADER_MODEL_6_6 };
         device.CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, (&raw mut sm).cast(), size_of_val(&sm) as u32)
             .inspect_err(|error| tracing::warn!(%error, "host device: shader model query failed"))?;
@@ -4324,6 +4323,91 @@ fn checked_device(
             .CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE1, (&raw mut arch).cast(), size_of_val(&arch) as u32)
             .is_ok() && arch.UMA.as_bool();
         Ok((device, integrated))
+    }
+}
+
+/// Creates the host device at the first feature level that accepts it: FL 12_0,
+/// then FL 11_0. Maxwell 1 cards (e.g. GTX 750 Ti) only create at FL 11_0, but
+/// can still expose Shader Model 6.6 and enhanced barriers; the shader-model
+/// and barrier checks in [`checked_device`] decide whether the device is usable.
+unsafe fn create_host_device(adapter: &IDXGIAdapter1) -> windows::core::Result<ID3D12Device> {
+    // SAFETY: the adapter is a live DXGI adapter and `device` is a valid out pointer.
+    unsafe { create_host_device_with(adapter, D3D_FEATURE_LEVEL_12_0, D3D_FEATURE_LEVEL_11_0) }
+}
+
+/// [`create_host_device`] with its feature levels named, so a test can make the
+/// first level fail and check the fallback.
+unsafe fn create_host_device_with(
+    adapter: &IDXGIAdapter1,
+    first: D3D_FEATURE_LEVEL,
+    fallback: D3D_FEATURE_LEVEL,
+) -> windows::core::Result<ID3D12Device> {
+    create_device_at_levels(first, fallback, |level| {
+        let mut device: Option<ID3D12Device> = None;
+        // SAFETY: the adapter is a live DXGI adapter and `device` is a valid out pointer.
+        unsafe { D3D12CreateDevice(adapter, level, &mut device) }?;
+        Ok(device)
+    })
+}
+
+/// Tries `create` at `first`, and at `fallback` if the first attempt fails.
+fn create_device_at_levels(
+    first: D3D_FEATURE_LEVEL,
+    fallback: D3D_FEATURE_LEVEL,
+    mut create: impl FnMut(D3D_FEATURE_LEVEL) -> windows::core::Result<Option<ID3D12Device>>,
+) -> windows::core::Result<ID3D12Device> {
+    match create(first) {
+        Ok(device) => device.ok_or_else(windows::core::Error::empty),
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                "host device: D3D12CreateDevice failed at the preferred feature level; trying the fallback"
+            );
+            create(fallback)
+                .inspect_err(|fallback_error| {
+                    tracing::warn!(
+                        %fallback_error,
+                        "host device: D3D12CreateDevice failed at the fallback feature level"
+                    );
+                })?
+                .ok_or_else(windows::core::Error::empty)
+        }
+    }
+}
+
+#[test]
+fn device_creation_falls_back_from_12_0_to_11_0_on_warp() {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory4};
+
+    // SAFETY: local WARP adapter; devices are released before returning.
+    unsafe {
+        let Ok(adapter) = CreateDXGIFactory1::<IDXGIFactory4>().and_then(|f| f.EnumWarpAdapter::<IDXGIAdapter1>()) else {
+            eprintln!("no WARP adapter: skipped");
+            return;
+        };
+        // Make the first attempt fail, then create for real through the fallback at FL 11_0.
+        let mut calls = Vec::new();
+        let device = create_device_at_levels(D3D_FEATURE_LEVEL_12_0, D3D_FEATURE_LEVEL_11_0, |level| {
+            calls.push(level.0);
+            if calls.len() == 1 {
+                return Err(windows::core::Error::new(DXGI_ERROR_UNSUPPORTED, "first attempt refused for the test"));
+            }
+            let mut device: Option<ID3D12Device> = None;
+            D3D12CreateDevice(&adapter, level, &mut device)?;
+            Ok(device)
+        });
+        assert!(device.is_ok(), "FL 11_0 fallback should create a WARP device");
+        assert_eq!(calls, [D3D_FEATURE_LEVEL_12_0.0, D3D_FEATURE_LEVEL_11_0.0]);
+        // Both attempts refused: the error comes back.
+        let mut attempts = 0;
+        let failed = create_device_at_levels(D3D_FEATURE_LEVEL_12_0, D3D_FEATURE_LEVEL_11_0, |_| {
+            attempts += 1;
+            Err(windows::core::Error::new(DXGI_ERROR_UNSUPPORTED, "refused for the test"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(attempts, 2);
+        // The real FL 12_0 path on WARP still works, with FL 11_0 as fallback.
+        assert!(create_host_device_with(&adapter, D3D_FEATURE_LEVEL_12_0, D3D_FEATURE_LEVEL_11_0).is_ok());
     }
 }
 
