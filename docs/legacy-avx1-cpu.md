@@ -45,7 +45,11 @@ Bridge they have only been tested by comparing results on a newer processor.
 The Core 2 target's instruction translations were compared against real hardware in native tests (all 568 non-Core 2
 instruction forms in the title images, plus randomized AES/PCLMUL and SSE4.2 string-compare cases), and the translated
 Core 2 images for all six title files are produced by `tools\ivb\make-ivb-images.cmd ... core2` and load with Windows'
-loader.
+loader. A small UEFI smoke test was also run under Bochs CPU models: on the emulated Core 2 Penryn T9600, 15 lowered
+sequences (including SSE4.1, SSSE3, YMM upper-half TLS emulation, FMA and vzeroupper) executed with correct results; the
+same CPU-feature selection checks chose `vodka-v1.exe` + `victory-core2-*` there, `vodka-v2.exe` + Core 2 images on
+SSE4.2-without-AVX models, ivy-bridge images on Sandy/Ivy Bridge, the v3 engine on Haswell/Ryzen, and refused
+pre-SSE4.1 models (Phenom 8650, Athlon 64).
 
 ## Credit
 
