@@ -293,17 +293,9 @@ pub fn obstacle(at: &Folders, choices: &Choices) -> Option<(String, Option<&'sta
     // engine folder, for x86-64-v2 (SSE4.2, POPCNT), and
     // `Folders::program` starts it on a CPU without AVX2. Refuse only a CPU
     // that neither engine here can run.
-    let v3 = std::is_x86_feature_detected!("avx2")
-        && std::is_x86_feature_detected!("fma")
-        && std::is_x86_feature_detected!("bmi2")
-        && std::is_x86_feature_detected!("lzcnt")
-        && std::is_x86_feature_detected!("movbe");
-    let v2 = std::is_x86_feature_detected!("sse4.2")
-        && std::is_x86_feature_detected!("popcnt")
-        && std::is_x86_feature_detected!("ssse3")
-        && std::is_x86_feature_detected!("cmpxchg16b")
-        // Not the engine, but the title's translated code (`tools\\ivb`).
-        && std::is_x86_feature_detected!("avx");
+    let v3 = crate::engine::cpu_v3();
+    // `cpu_v2` is the engine; `cpu_for_translation` is the title's translated code (`tools\\ivb`).
+    let v2 = crate::engine::cpu_v2() && crate::engine::cpu_for_translation();
     let has_v2 = at.engine().join("vodka-v2.exe").is_file();
     if !v3 && !(has_v2 && v2) {
         return plain(if has_v2 {
