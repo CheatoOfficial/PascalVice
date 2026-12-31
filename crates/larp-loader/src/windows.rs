@@ -71,43 +71,77 @@ pub fn needs_translated_images() -> bool {
     })
 }
 
-/// Reserves the TLS slots 32 to 47 (`TEB` offsets `0x1580..0x1600`, 128 bytes
-/// per thread), where the translated images' code keeps its scratch values.
-/// Called first thing in `main`, before anything else takes TLS slots; does
-/// nothing on a processor that runs the title's code as it is.
+/// Whether this processor runs the AVX1 (Sandy Bridge / Ivy Bridge) translated
+/// images: they need AVX, SSE4.2, POPCNT and AES-NI (the title's VAESIMC sites).
+fn runs_ivb_images() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::is_x86_feature_detected!("avx")
+            && std::is_x86_feature_detected!("sse4.2")
+            && std::is_x86_feature_detected!("popcnt")
+            && std::is_x86_feature_detected!("aes")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
+/// Whether this processor runs the Core 2 (SSE4.1) translated images: Penryn
+/// (2008) and every later x86-64 CPU have SSE4.1, SSSE3 and SSE3.
+pub fn runs_core2_images() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::is_x86_feature_detected!("sse4.1")
+            && std::is_x86_feature_detected!("ssse3")
+            && std::is_x86_feature_detected!("sse3")
+            && std::is_x86_feature_detected!("sse2")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
+/// Reserves all 64 TLS slots (`TEB` offsets `0x1480..0x1680`, 512 bytes per
+/// thread), where the translated images' code keeps its scratch values: the
+/// AVX1 images use slots 32..47; the Core 2 images keep the upper halves of
+/// YMM0..15 in slots 0..31 and temporaries in slots 48..63. Called first thing
+/// in `main`, before anything else takes TLS slots; does nothing on a processor
+/// that runs the title's code as it is.
 pub fn reserve_translation_scratch() {
     use std::sync::Once;
-    use windows_sys::Win32::System::Threading::{TLS_OUT_OF_INDEXES, TlsAlloc, TlsFree};
+    use windows_sys::Win32::System::Threading::{TLS_OUT_OF_INDEXES, TlsAlloc};
 
     static INIT: Once = Once::new();
     if !needs_translated_images() {
         return;
     }
     INIT.call_once(|| {
-        let mut lower = Vec::new();
         let mut owned = 0usize;
-        while owned < 16 {
-            // SAFETY: plain Win32 TLS slot allocation.
+        while owned < 64 {
+            // SAFETY: plain Win32 TLS slot allocation; the slots stay allocated
+            // for the life of the process because our TEB offsets name them.
             let slot = unsafe { TlsAlloc() };
             assert_ne!(slot, TLS_OUT_OF_INDEXES, "no TLS slots left for the translated images");
-            if (32..48).contains(&slot) {
-                owned += 1;
-            } else {
-                assert!(slot < 32, "another program's DLL took a TLS slot the translated images need");
-                lower.push(slot);
-            }
-        }
-        for slot in lower {
-            // SAFETY: a slot allocated above and used by nobody.
-            unsafe { TlsFree(slot) };
+            assert!(slot < 64, "unexpected TLS slot index for the translated images");
+            owned += 1;
         }
     });
 }
 
 /// The translated image of the build whose original bytes hash to `hash`: in
-/// `LARP_IVB_DIR`, or in `dir`.
+/// `LARP_IVB_DIR`, or in `dir`. The file name says which instruction set it is
+/// lowered to: `victory-ivb-*` (AVX1) or `victory-core2-*` (SSE4.1).
 fn translated_image(hash: &blake3::Hash, dir: &Path) -> Option<PathBuf> {
-    let name = format!("victory-ivb-{}.dll", &hash.to_hex()[..16]);
+    let prefix = if runs_ivb_images() {
+        "victory-ivb"
+    } else if runs_core2_images() {
+        "victory-core2"
+    } else {
+        return None;
+    };
+    let name = format!("{prefix}-{}.dll", &hash.to_hex()[..16]);
     let own = std::env::var_os("LARP_IVB_DIR").filter(|v| !v.is_empty()).map(PathBuf::from);
     own.into_iter().chain([dir.to_owned()]).map(|folder| folder.join(&name)).find(|path| path.is_file())
 }
@@ -124,11 +158,11 @@ pub fn load(prepared: &PreparedImage, dir: &Path) -> Result<LoadedImage> {
         // its exception handling then waits for ever without a window.
         let Some(path) = translated_image(&prepared.original_hash, dir) else {
             bail!(
-                "this processor lacks instructions the game uses (AVX2 and others), and the game's files have not \
-                 been translated for it yet: run tools\\ivb\\make-ivb-images.cmd once"
+                "this processor lacks instructions the game uses and cannot run the translated files: \
+                 at least SSE4.1 (a Core 2 \"Penryn\" of 2008 or later) is needed; run tools\\ivb\\make-ivb-images.cmd once"
             );
         };
-        tracing::info!(path = %path.display(), "title image: translated for a processor without AVX2");
+        tracing::info!(path = %path.display(), "title image: translated for this processor");
         path
     } else {
         let path = dir.join(prepared.file_name());

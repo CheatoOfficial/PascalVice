@@ -184,11 +184,31 @@ pub(crate) fn cpu_v2() -> bool {
     }
 }
 
-/// Whether the title's translated files (`tools\ivb`) can run here: they are lowered to AVX1 + SSE4.2.
+/// Whether the title's AVX1 translated files (`victory-ivb-*`) can run here: they are lowered to
+/// AVX1 + SSE4.2 + POPCNT + AES-NI.
 pub(crate) fn cpu_for_translation() -> bool {
     #[cfg(target_arch = "x86_64")]
     {
-        std::arch::is_x86_feature_detected!("avx") && std::arch::is_x86_feature_detected!("sse4.2")
+        std::arch::is_x86_feature_detected!("avx")
+            && std::arch::is_x86_feature_detected!("sse4.2")
+            && std::arch::is_x86_feature_detected!("popcnt")
+            && std::arch::is_x86_feature_detected!("aes")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        true
+    }
+}
+
+/// Whether the title's Core 2 translated files (`victory-core2-*`) can run here: they are
+/// lowered to SSE4.1, so they need a Penryn (2008) or later: SSE4.1, SSSE3, SSE3, SSE2.
+pub(crate) fn cpu_for_core2_translation() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::arch::is_x86_feature_detected!("sse4.1")
+            && std::arch::is_x86_feature_detected!("ssse3")
+            && std::arch::is_x86_feature_detected!("sse3")
+            && std::arch::is_x86_feature_detected!("sse2")
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
@@ -284,9 +304,12 @@ impl Folders {
     /// after an update of the title, need nothing else.
     pub fn translate(&self, choices: &Choices) -> io::Result<Child> {
         let (python, script) = self.translator();
+        let target = if cpu_for_translation() { "ivb" } else { "core2" };
         Command::new(python)
             .arg("-B")
             .arg(script)
+            .arg("--target")
+            .arg(target)
             .arg("--game-dir")
             .arg(&choices.game)
             .arg("--out-dir")
