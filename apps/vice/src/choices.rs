@@ -447,15 +447,19 @@ fn shaped(screen: Size) -> Vec<Size> {
     if own.is_empty() { of(16.0 / 9.0) } else { own }
 }
 
-/// The largest offered resolution of the screen's shape that is no bigger
-/// than `pixels` and no bigger than the screen itself.
+/// The largest offered resolution of `pixels` that fits the screen, following
+/// the screen's shape when one exists; when the screen's shape has nothing
+/// that small (21:9 at 1280x720, say), a smaller resolution of another shape
+/// with bars is chosen instead of a too-large one.
 fn fit_size(screen: Size, pixels: u32) -> Size {
     let offered = shaped(screen);
     let ceiling = pixels.min(screen.0.saturating_mul(screen.1).max(1));
+    let fits = |&&(w, h): &&Size| w.saturating_mul(h) <= ceiling;
     offered
         .iter()
         .rev()
-        .find(|(w, h)| w.saturating_mul(*h) <= ceiling)
+        .find(fits)
+        .or_else(|| SIZES.iter().rev().find(|s| fits(s)))
         .or(offered.first())
         .copied()
         .unwrap_or((1664, 936))
@@ -1133,6 +1137,18 @@ mod tests {
         c.apply_preset(Preset::Ultra, Some(16.0), (3440, 1440), CpuTier::Avx2, 16);
         assert_eq!(c.size, (2560, 1080));
         c.apply_preset(Preset::Ultra, Some(16.0), (1920, 1080), CpuTier::Avx2, 16);
+        assert_eq!(c.size, (1920, 1080));
+        // An ultrawide screen has no small 21:9 mode: Potato takes a 16:9 mode with bars
+        // instead of jumping up to 2560x1080.
+        for (preset, expected) in [
+            (Preset::Potato, (1280, 720)),
+            (Preset::Low, (1280, 720)),
+            (Preset::Balanced, (1664, 936)),
+        ] {
+            c.apply_preset(preset, Some(6.0), (3440, 1440), CpuTier::Avx2, 8);
+            assert_eq!(c.size, expected, "{preset:?} on 3440x1440");
+        }
+        c.apply_preset(Preset::Quality, Some(8.0), (3440, 1440), CpuTier::Avx2, 8);
         assert_eq!(c.size, (1920, 1080));
     }
 
