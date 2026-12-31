@@ -13,6 +13,11 @@
 //! VODKA ported XeSS frame generation on 2026-12-10 from MrEikka/jaxe
 //! (GPL-3.0, as larp), `crates/jaxe-gpu/src/xefg.rs`. While its swap chain presents,
 //! FSR/DLSS frame generation ([`crate::dlssfg`]) and AMD's swap chain ([`crate::fsrfg`]) stay off: one generator.
+//!
+//! Off Intel cards Intel's library offers one generated frame (2x) at most. For the known `libxess_fg.dll` 1.3.1.78
+//! (XeSS SDK 3.0.1 / 3.0.2) that cap is lifted in memory before the context is made ([`crate::xeunlock`]), up to three
+//! (4x), and its present thread is paced so each generated frame gets its own slot ([`crate::xepacing`]). Both from
+//! HJY-hajiyang/VDL-FSR (GPL-3.0), after OptiScaler / AMD-NR's XeFGUnlock and XeFGPacing.
 
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr::{null, null_mut};
@@ -244,9 +249,11 @@ pub(crate) fn reserves_latency() -> bool {
     matches!(startup(), Startup::Pending | Startup::Active)
 }
 
+/// Interpolated frames the library was unlocked for ([`crate::xeunlock`]; 0: its own cap).
+static UNLOCKED: AtomicU32 = AtomicU32::new(0);
 /// The frames shown to each of the title's while XeSS FG generates now (0: not generating).
 static SHOWN_EACH: AtomicU32 = AtomicU32::new(0);
-/// The highest multiplier Intel's SDK offers on this GPU (2x on NVIDIA/AMD),
+/// The highest multiplier Intel's SDK offers on this GPU (2x on NVIDIA/AMD, 4x once unlocked),
 /// whatever was asked for, so the overlay, F10 and logs can explain a higher
 /// one. 0 until the swap chain is made.
 static MOST: AtomicU32 = AtomicU32::new(0);
@@ -323,6 +330,25 @@ fn load() -> Result<Api, String> {
     };
     let xell = open("libxell.dll")?;
     let fg = open("libxess_fg.dll")?;
+    // Before any context is made: lift Intel's cap on the known 1.3.1.78 build so 3x and 4x can be asked.
+    if asked() > 0 && crate::xeunlock::enabled() {
+        const UNLOCK_TO: u32 = 3;
+        match crate::xeunlock::apply(fg, UNLOCK_TO) {
+            Ok(build) => {
+                UNLOCKED.store(UNLOCK_TO, Relaxed);
+                tracing::info!(
+                    %build,
+                    most = UNLOCK_TO + 1,
+                    "XeSS frame generation: unlocked for more than one generated frame"
+                );
+                // The library itself paces only one generated frame; above 2x the rest need their own slots.
+                crate::xepacing::install(fg);
+            }
+            Err(why) => {
+                tracing::warn!(%why, "XeSS frame generation: not unlocked past Intel's cap")
+            }
+        }
+    }
     let find = |m, name: &CStr| -> Result<usize, String> {
         // SAFETY: a loaded module and a terminated name.
         unsafe { GetProcAddress(m, name.as_ptr().cast()) }.map(|f| f as usize).ok_or_else(|| format!("no {}", name.to_string_lossy()))
@@ -586,19 +612,21 @@ fn build(
     let mut props = Properties::default();
     // SAFETY: a live FG context and room for the answer.
     checked("properties", unsafe { (api.properties)(fg, &mut props) })?;
-    let interpolated = (asked() - 1).min(props.max_supported_interpolations);
+    let max_interpolated = props.max_supported_interpolations.max(UNLOCKED.load(Relaxed));
+    let interpolated = (asked() - 1).min(max_interpolated);
     if interpolated == 0 {
         return Err("no supported interpolation count".into());
     }
     // SAFETY: the count is within the reported range.
     checked("interpolation count", unsafe { (api.set_interpolated)(fg, interpolated) })?;
     let swap_chain = proxy.cast().map_err(|e| format!("proxy cast: {e}"))?;
-    let most = props.max_supported_interpolations.saturating_add(1);
+    let most = max_interpolated.saturating_add(1);
     tracing::info!(
         version = VERSION.get().map_or("?", String::as_str),
         asked = asked(),
         most,
         multiplier = interpolated.saturating_add(1),
+        unlocked = UNLOCKED.load(Relaxed) > 0,
         "XeSS frame generation: its swap chain presents"
     );
     let running = Running {
@@ -678,8 +706,9 @@ pub(crate) fn tag(
         jitter: input.jitter,
         motion_scale: input.vectors_scale,
         reset_history: u32::from(input.reset || !r.enabled),
-        frame_render_time: 0.0,
+        frame_render_time: crate::xepacing::render_time_ms() as f32,
     };
+    crate::xepacing::note_fed_frame_time(f64::from(constants.frame_render_time));
     let raw = list.as_raw();
     // SAFETY: a live context and an open list; the resources live until the list has run (the frame's copies are
     // kept by the next frame's dispatch only after this present).

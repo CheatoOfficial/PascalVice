@@ -364,7 +364,7 @@ fn unavailable_status(why: &str) -> String {
 pub fn status() -> String {
     if crate::xefg::presents() {
         let cap_note = match crate::xefg::capped() {
-            Some((req, cap)) => format!(" ({req}x requested; Intel caps XeSS FG at {cap}x on non-Intel GPUs â€” 3x/4x require Intel Arc)"),
+            Some((req, cap)) => format!(" ({req}x requested; this libxess_fg caps it at {cap}x: 3x/4x off Intel Arc need libxess_fg.dll 1.3.1.78, XeSS SDK 3.0.2)"),
             None => String::new(),
         };
         return match crate::xefg::status() {
