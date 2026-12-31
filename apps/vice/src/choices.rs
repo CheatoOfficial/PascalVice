@@ -67,7 +67,7 @@ pub static QUESTIONS: [Question; 14] = [
     Question {
         key: "frames",
         label: "Frame generation",
-        hint: "Adds pictures between the real ones: smoother, and the game reacts a little later. GTX 10 cards (this build's own frame generation) show 2x at most; 3x and 4x need an RTX 40/50 card's DLSS-G. Auto starts at 2x and goes higher only where the card can.",
+        hint: "Adds pictures between the real ones: smoother, and the game reacts a little later. 3x and 4x work with DLSS-G on RTX 40/50 or with XeSS (up to 4x with the bundled XeSS 3.0.2 runtime; takes effect at restart). MVFG and FSR give 2x. Auto starts at 2x and goes higher only where the card can.",
         answers: &[
             answer("off", "Off", &[("LARP_FRAME_GENERATION", "off")]),
             answer("2x", "2x", &[("LARP_FRAME_GENERATION", "2x"), ("LARP_SWAPCHAIN_BUFFERS", "4")]),
@@ -87,7 +87,7 @@ pub static QUESTIONS: [Question; 14] = [
     Question {
         key: "generator",
         label: "Frame generator",
-        hint: "What draws the added pictures. MVFG is this build's own. XeSS (Intel) runs at 2x on NVIDIA and AMD cards; 3x and 4x with it need Intel Arc. FSR (AMD) runs at 2x on any card. Auto: MVFG.",
+        hint: "What draws the added pictures. MVFG is this build's own and gives 2x. XeSS (Intel) gives 2x to 4x with the bundled XeSS 3.0.2 runtime, including on NVIDIA and AMD cards (older runtime DLLs stay at 2x); takes effect on restart. FSR (AMD) runs at 2x on any card. Auto: MVFG.",
         answers: &[
             answer("auto", "Auto (recommended)", &[("LARP_FRAME_GENERATOR", "mvfg")]),
             answer("mvfg", "MVFG (built in)", &[("LARP_FRAME_GENERATOR", "mvfg")]),

@@ -43,7 +43,7 @@ For a manual upgrade from PascalVODKA, download and extract the new release into
 
 ## Upscaler and frame generation runtimes
 
-The package carries AMD's FidelityFX SDK 2.4.0 runtime (upscaler 4.1.2, frame generation 4.0.2), Intel's XeSS SDK 3.0.2 and NVIDIA Streamline 2.14.16 support (the NVIDIA DLLs are not redistributed). AMD's loader picks the newest FSR upscaler the card offers: FSR 4.x on supported AMD cards (the SDK 2.4.0 notes list RDNA 2 / RX 6000 and newer; RX 6000 has not been verified with PascalVice yet), otherwise FSR 3.1 on GTX 10, RX 580, RDNA 1 and other cards. FSR frame generation runs at 2x only (one generated frame per real frame). The engine logs name the versions the runtimes offer.
+The package carries AMD's FidelityFX SDK 2.4.0 runtime (upscaler 4.1.2, frame generation 4.0.2), Intel's XeSS SDK 3.0.2 and NVIDIA Streamline 2.14.16 support (the NVIDIA DLLs are not redistributed). AMD's loader picks the newest FSR upscaler the card offers: FSR 4.x on supported AMD cards (the SDK 2.4.0 notes list RDNA 2 / RX 6000 and newer; RX 6000 has not been verified with PascalVice yet), otherwise FSR 3.1 on GTX 10, RX 580, RDNA 1 and other cards. FSR frame generation runs at 2x only (one generated frame per real frame). XeSS frame generation runs at 2x to 4x on NVIDIA and AMD cards with the bundled `libxess_fg.dll` 1.3.1.78: the 2x cap Intel sets off Arc is lifted in memory and the extra frames are paced (`LARP_XESS_MFG_UNLOCK=0` and `LARP_XESS_FG_PACING=0` turn those off); other DLL builds keep Intel's cap. The engine logs name the versions the runtimes offer.
 
 ## Known problems and what we know so far
 

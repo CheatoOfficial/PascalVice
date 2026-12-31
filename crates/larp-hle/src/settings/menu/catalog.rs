@@ -202,7 +202,7 @@ options! {
             "Adds frames for smoother motion. Needs DLSS, FSR or XeSS upscaling. It adds input delay, so turn it on \
              when the game already runs at 40 FPS or more."),
         "frame_generator" => row("Frame generation type",
-            "MVFG, which PascalVice uses, works on every card and gives 2x. DLSS needs an RTX card.")
+            "MVFG, which PascalVice uses, works on every card and gives 2x. DLSS needs an RTX card. XeSS gives 2x to 4x with the bundled XeSS 3.0.2 runtime, including on NVIDIA and AMD cards (restart to apply).")
             .when(|v| v("frame_generation") > 0.0),
         "reflex" => row("NVIDIA Reflex",
             "Makes the game react faster to your input. Boost also keeps the GPU clock high, which uses more power."),

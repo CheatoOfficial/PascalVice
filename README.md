@@ -135,7 +135,7 @@ Almost everything lives in the launcher, and **F10** in game shows the live sett
 | --- | --- |
 | **Upscaling** | Native, Quality, Balanced, Performance or Ultra performance (1.0× down to 0.333×). |
 | **Upscaler** | Auto, FSR or XeSS. |
-| **Frame generation** | Off, 2×, 3× or 4× (3×/4× on RTX 40/50 with DLSS-G). |
+| **Frame generation** | Off, 2×, 3× or 4× (3×/4× with DLSS-G on RTX 40/50 or with XeSS and the bundled XeSS 3.0.2 runtime; MVFG and FSR give 2×). |
 | **Frame generator** | Auto, MVFG (built in), XeSS or FSR. |
 | **Frame-rate target** | Off, your screen's refresh rate, or 60/90/120/144/165/240 fps *shown*. It lowers render scale, then detail, step by step. |
 | **Hang workaround** | Off, On (slower) or Light (indexed drawing off) for GTX 10 `0x887A0006` hangs. |
