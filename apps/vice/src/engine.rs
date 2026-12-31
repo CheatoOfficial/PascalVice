@@ -153,6 +153,41 @@ fn avx2() -> bool {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConsoleChoice {
+    SeriesS,
+    SeriesX,
+}
+
+impl ConsoleChoice {
+    fn parse(value: Option<&str>) -> Self {
+        match value.map(str::trim) {
+            Some(v) if v.eq_ignore_ascii_case("series-x") || v.eq_ignore_ascii_case("seriesx") => Self::SeriesX,
+            _ => Self::SeriesS,
+        }
+    }
+    fn arg(self) -> &'static str {
+        match self {
+            Self::SeriesS => "series-s",
+            Self::SeriesX => "series-x",
+        }
+    }
+    /// Prepares applied with this profile get their own note; Series S keeps
+    /// the old note format so existing prepared caches stay valid.
+    fn note_suffix(self) -> Option<&'static str> {
+        match self {
+            Self::SeriesS => None,
+            Self::SeriesX => Some(" console=series-x"),
+        }
+    }
+}
+
+/// The console profile the launcher passes to the engine. Series S stays the
+/// default; `VICE_CONSOLE=series-x` opts in to Series X for a test launch.
+fn console() -> ConsoleChoice {
+    ConsoleChoice::parse(std::env::var("VICE_CONSOLE").ok().as_deref())
+}
+
 impl Folders {
     pub fn engine(&self) -> PathBuf {
         self.root.join("engine")
@@ -419,7 +454,7 @@ impl Folders {
         command.env("LARP_PREPARE_FORCE_PIPELINES", "1").args([
             "prepare-shaders",
             "--console",
-            "series-s",
+            console().arg(),
             "--prepare-mode",
             "full",
         ]);
@@ -446,7 +481,7 @@ impl Folders {
         command
             .arg("run")
             .arg(choices.game.join(GAME))
-            .args(["--execute", "--console", "series-s"])
+            .args(["--execute", "--console", console().arg()])
             .spawn()
     }
 
@@ -478,7 +513,11 @@ impl Folders {
                 fs::metadata(choices.game.join(part)).ok()?.len()
             ));
         }
-        Some(key + card)
+        let mut key = key + card;
+        if let Some(suffix) = console().note_suffix() {
+            key.push_str(suffix);
+        }
+        Some(key)
     }
 
     /// The converted 3D models lie beside the engine, so a new copy of it has
@@ -647,6 +686,20 @@ mod tests {
 
     fn choices() -> Choices {
         Choices::suggested(Some(6.0), (1920, 1080))
+    }
+
+    #[test]
+    fn console_override_accepts_series_x_and_defaults_to_series_s() {
+        assert_eq!(ConsoleChoice::parse(None), ConsoleChoice::SeriesS);
+        assert_eq!(ConsoleChoice::parse(Some("")), ConsoleChoice::SeriesS);
+        assert_eq!(ConsoleChoice::parse(Some("series-s")), ConsoleChoice::SeriesS);
+        assert_eq!(ConsoleChoice::parse(Some("other")), ConsoleChoice::SeriesS);
+        assert_eq!(ConsoleChoice::parse(Some(" series-x ")), ConsoleChoice::SeriesX);
+        assert_eq!(ConsoleChoice::parse(Some("SERIESX")), ConsoleChoice::SeriesX);
+        assert_eq!(ConsoleChoice::SeriesS.arg(), "series-s");
+        assert_eq!(ConsoleChoice::SeriesX.arg(), "series-x");
+        assert_eq!(ConsoleChoice::SeriesS.note_suffix(), None);
+        assert_eq!(ConsoleChoice::SeriesX.note_suffix(), Some(" console=series-x"));
     }
 
     #[test]
