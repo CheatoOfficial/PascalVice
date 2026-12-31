@@ -5,8 +5,11 @@
 //! own calls passed on with what names the console replaced by the host's:
 //! the backend description, the command list and the resources.
 //!
-//! The runtime picks the newest upscaler the card has (FSR 4 on the AMD
-//! cards that have it, else FSR 3.1); [`version`] says which.
+//! The package carries AMD's FidelityFX SDK 2.4.0 runtime: the loader picks
+//! the newest upscaler the card has — FSR 4.x (the SDK's upscaling 4.1.2
+//! lists RDNA 2 / RX 6000 and newer AMD cards; not yet measured on RX 6000
+//! here), else FSR 3.1 on cards such as GTX 10, RX 580 and RDNA 1.
+//! [`version`] says which ran.
 //!
 //! AMD's documents ask that every input be readable by a compute shader
 //! when the dispatch is recorded, and the output writable

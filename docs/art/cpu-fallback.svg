@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="250" viewBox="0 0 1180 250" role="img" aria-label="CPU fallback matrix: AVX2 CPUs use the default engine with native images; AVX1 CPUs use vodka-v2 with victory-ivb translated images; Core 2 Penryn SSE4.1 CPUs use vodka-v1 with victory-core2 images in testing; CPUs older than SSE4.1 are research only and need SSE2 or SSE3 lowering.">
+  <title>CPU fallback matrix</title>
+  <defs>
+    <linearGradient id="cbg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#141a36"/><stop offset="1" stop-color="#0d1026"/></linearGradient>
+    <radialGradient id="cglow" cx=".5" cy=".5" r=".5"><stop stop-color="#c9beff" stop-opacity=".18"/><stop offset="1" stop-color="#c9beff" stop-opacity="0"/></radialGradient>
+    <pattern id="cdots" width="18" height="18" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#9a92d0" fill-opacity=".2"/></pattern>
+    <clipPath id="cclip"><rect x="1" y="1" width="1178" height="248" rx="24"/></clipPath>
+  </defs>
+  <g clip-path="url(#cclip)">
+    <rect width="1180" height="250" fill="url(#cbg)"/>
+    <rect x="760" width="420" height="250" fill="url(#cdots)"/>
+    <ellipse cx="1070" cy="24" rx="320" ry="220" fill="url(#cglow)"/>
+    <rect x="1" y="1" width="6" height="248" fill="#c9beff" fill-opacity=".85"/>
+    <text x="40" y="34" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="11" font-weight="700" letter-spacing="2" fill="#8c88b3">CPU FALLBACK MATRIX / ENGINE + TRANSLATED IMAGES</text>
+    <text x="40" y="58" font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="13.5" fill="#d4d0ea">Launcher detects the processor features, picks an engine and prepares or loads matching title images.</text>
+
+    <g>
+      <rect x="30" y="76" width="260" height="144" rx="16" fill="#0a0e22" fill-opacity=".82" stroke="#70dfed" stroke-opacity=".38"/>
+      <text x="48" y="102" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="11" font-weight="700" letter-spacing="1.2" fill="#70dfed">AVX2 + FMA</text>
+      <text x="48" y="127" font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="14" fill="#f6f3ff">Haswell / Excavator and newer</text>
+      <text x="48" y="151" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="11" fill="#d4d0ea">engine/vodka.exe</text>
+      <text x="48" y="171" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="11" fill="#8c88b3">native title images</text>
+      <rect x="48" y="184" width="104" height="24" rx="12" fill="#0d1126" stroke="#70dfed" stroke-opacity=".45"/>
+      <text x="100" y="200" text-anchor="middle" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="10" font-weight="700" letter-spacing=".5" fill="#70dfed">DEFAULT</text>
+    </g>
+    <g>
+      <rect x="310" y="76" width="260" height="144" rx="16" fill="#0a0e22" fill-opacity=".82" stroke="#c9beff" stroke-opacity=".38"/>
+      <text x="328" y="102" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="11" font-weight="700" letter-spacing="1.2" fill="#c9beff">AVX1</text>
+      <text x="328" y="127" font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="14" fill="#f6f3ff">Sandy / Ivy Bridge, Bulldozer</text>
+      <text x="328" y="151" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="11" fill="#d4d0ea">engine/vodka-v2.exe</text>
+      <text x="328" y="171" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="11" fill="#8c88b3">victory-ivb-* images</text>
+      <rect x="328" y="184" width="156" height="24" rx="12" fill="#0d1126" stroke="#c9beff" stroke-opacity=".45"/>
+      <text x="406" y="200" text-anchor="middle" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="10" font-weight="700" letter-spacing=".5" fill="#c9beff">FIELD-TESTED #34</text>
+    </g>
+    <g>
+      <rect x="590" y="76" width="260" height="144" rx="16" fill="#0a0e22" fill-opacity=".82" stroke="#ffb1c4" stroke-opacity=".38"/>
+      <text x="608" y="102" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="11" font-weight="700" letter-spacing="1.2" fill="#ffb1c4">SSE4.1</text>
+      <text x="608" y="127" font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="14" fill="#f6f3ff">Core 2 Penryn (2008+)</text>
+      <text x="608" y="151" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="11" fill="#d4d0ea">engine/vodka-v1.exe</text>
+      <text x="608" y="171" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="11" fill="#8c88b3">victory-core2-* images</text>
+      <rect x="608" y="184" width="146" height="24" rx="12" fill="#0d1126" stroke="#ffb1c4" stroke-opacity=".45"/>
+      <text x="681" y="200" text-anchor="middle" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="10" font-weight="700" letter-spacing=".5" fill="#ffb1c4">IN TESTING PR #41</text>
+    </g>
+    <g>
+      <rect x="870" y="76" width="280" height="144" rx="16" fill="#0a0e22" fill-opacity=".82" stroke="#ffcf8a" stroke-opacity=".38"/>
+      <text x="888" y="102" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="11" font-weight="700" letter-spacing="1.2" fill="#ffcf8a">OLDER THAN SSE4.1</text>
+      <text x="888" y="127" font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="14" fill="#f6f3ff">Merom / Conroe, K10, Athlon 64</text>
+      <text x="888" y="151" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="11" fill="#d4d0ea">vodka-v1.exe exists; needs</text>
+      <text x="888" y="169" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="11" fill="#d4d0ea">SSE2 / SSE3 lowering target</text>
+      <rect x="888" y="184" width="94" height="24" rx="12" fill="#0d1126" stroke="#ffcf8a" stroke-opacity=".45"/>
+      <text x="935" y="200" text-anchor="middle" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="10" font-weight="700" letter-spacing=".5" fill="#ffcf8a">RESEARCH</text>
+    </g>
+  </g>
+  <rect x="1" y="1" width="1178" height="248" rx="24" fill="none" stroke="#3f3d6e" stroke-width="1.6"/>
+</svg>

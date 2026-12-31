@@ -14,6 +14,7 @@ These instructions apply throughout this repository unless a more specific check
 - Do not change graphics defaults, cache identity, replacement selection, or launcher behaviour as collateral work. If a change affects shader output, explain cache compatibility and how the affected paths were exercised.
 - Ask before using a real game installation, launching GPU-heavy or long stability tests on someone else's machine, changing driver settings, or interrupting an active run. Use an isolated test install and separate cache and save data for authorized runtime tests.
 - Use the [benchmark protocol](docs/benchmarking.md). Separate measured results, upstream reports, and hypotheses. Never claim a device hang is fixed based on a short clean run or claim a speedup from generated frames alone.
+- Keep player-facing markdown current as work starts and lands: update `README.md`'s **In the lab** table and `CHANGELOG.md`'s **Unreleased** section for merged-but-unpublished changes and open draft PRs, including work not yet merged into `main`; state what is tested and what is not, and never describe a draft or unvalidated experiment as shipped.
 - Do not publish builds, tags, comments, or changes to mirrors, or merge a PR, unless that action was requested or approved. Don't assume permission for a related action from permission to edit a file.
 
 Record the changed files, exact checks and results (including skipped checks), any limitations, and a small, reviewable diff. For public PRs, follow the repository checklist and disclose substantive AI assistance.

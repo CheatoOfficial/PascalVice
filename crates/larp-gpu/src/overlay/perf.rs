@@ -154,12 +154,36 @@ fn settings_samples_only_the_intervals_while_open() {
     assert_eq!(sample(8500, 580), Some(40.0));
 }
 
+fn parse_compact_flag(raw: &str) -> bool {
+    matches!(raw.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes")
+}
+
+/// `LARP_PERF_OVERLAY_COMPACT=1` hides the per-pool memory breakdown list in the
+/// performance panel while keeping the total VRAM used/target/budget readout.
+fn compact_memory_list() -> bool {
+    static COMPACT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *COMPACT.get_or_init(|| {
+        std::env::var("LARP_PERF_OVERLAY_COMPACT").ok().is_some_and(|v| parse_compact_flag(&v))
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn perf_overlay_compact_flag_parsing() {
+    for on in ["1", "true", "TRUE", "on", " yes "] {
+        assert!(parse_compact_flag(on), "{on:?} should enable compact mode");
+    }
+    for off in ["", "0", "false", "off", "no"] {
+        assert!(!parse_compact_flag(off), "{off:?} should leave compact mode off");
+    }
+}
+
 fn vram([budget, used, ..]: [u64; 4]) -> larp_overlay::Vram {
     larp_overlay::Vram {
         used,
         target: crate::cardmem::figures().map(|f| f.target()),
         budget,
-        pools: pools(&crate::hostmem::now(), used),
+        pools: if compact_memory_list() { Vec::new() } else { pools(&crate::hostmem::now(), used) },
     }
 }
 

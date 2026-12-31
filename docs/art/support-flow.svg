@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="240" viewBox="0 0 1180 240" role="img" aria-label="Player support flow: first run preparation wait, 0x887A0006 freeze, VRAM or late textures, and what to redact before posting.">
+  <title>Player support flow</title>
+  <defs>
+    <linearGradient id="fbg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#141a36"/><stop offset="1" stop-color="#0d1026"/></linearGradient>
+    <radialGradient id="fglow" cx=".5" cy=".5" r=".5"><stop stop-color="#ffcf8a" stop-opacity=".18"/><stop offset="1" stop-color="#ffcf8a" stop-opacity="0"/></radialGradient>
+    <pattern id="fdots" width="18" height="18" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#9a92d0" fill-opacity=".2"/></pattern>
+    <clipPath id="fclip"><rect x="1" y="1" width="1178" height="238" rx="24"/></clipPath>
+  </defs>
+  <g clip-path="url(#fclip)">
+    <rect width="1180" height="240" fill="url(#fbg)"/>
+    <rect x="760" width="420" height="240" fill="url(#fdots)"/>
+    <ellipse cx="1070" cy="24" rx="320" ry="210" fill="url(#fglow)"/>
+    <rect x="1" y="1" width="6" height="238" fill="#ffcf8a" fill-opacity=".85"/>
+    <text x="40" y="34" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="11" font-weight="700" letter-spacing="2" fill="#8c88b3">PLAYER SUPPORT FLOW / WHAT TO CHECK FIRST</text>
+
+    <g>
+      <rect x="26" y="56" width="268" height="158" rx="15" fill="#0a0e22" fill-opacity=".82" stroke="#70dfed" stroke-opacity=".35"/>
+      <text x="44" y="84" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="11" font-weight="700" fill="#70dfed">STILL PREPARING</text>
+      <text x="44" y="112" font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="13" fill="#d4d0ea">First start compiles pipelines;</text>
+      <text x="44" y="131" font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="13" fill="#d4d0ea">allow 15-25 min. On legacy</text>
+      <text x="44" y="150" font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="13" fill="#d4d0ea">CPUs check logs/translate.log.</text>
+      <text x="44" y="184" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="10.5" fill="#70dfed">WAIT FOR PROGRESS</text>
+    </g>
+    <g>
+      <rect x="308" y="56" width="268" height="158" rx="15" fill="#0a0e22" fill-opacity=".82" stroke="#ffb1c4" stroke-opacity=".35"/>
+      <text x="326" y="84" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="11" font-weight="700" fill="#ffb1c4">0x887A0006 / FREEZE</text>
+      <text x="326" y="112" font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="13" fill="#d4d0ea">Note scene, location, driver</text>
+      <text x="326" y="131" font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="13" fill="#d4d0ea">and time in world. Try Hang</text>
+      <text x="326" y="150" font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="13" fill="#d4d0ea">workaround On (costs FPS).</text>
+      <text x="326" y="184" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="10.5" fill="#ffb1c4">KEEP LOG EXCERPT</text>
+    </g>
+    <g>
+      <rect x="590" y="56" width="268" height="158" rx="15" fill="#0a0e22" fill-opacity=".82" stroke="#c9beff" stroke-opacity=".35"/>
+      <text x="608" y="84" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="11" font-weight="700" fill="#c9beff">VRAM / LATE TEXTURES</text>
+      <text x="608" y="112" font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="13" fill="#d4d0ea">Lower Textures, render scale,</text>
+      <text x="608" y="131" font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="13" fill="#d4d0ea">crowds; note SSD vs HDD and</text>
+      <text x="608" y="150" font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="13" fill="#d4d0ea">whether cache was cold or warm.</text>
+      <text x="608" y="184" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="10.5" fill="#c9beff">ONE CHANGE AT A TIME</text>
+    </g>
+    <g>
+      <rect x="872" y="56" width="282" height="158" rx="15" fill="#0a0e22" fill-opacity=".82" stroke="#ffcf8a" stroke-opacity=".35"/>
+      <text x="890" y="84" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="11" font-weight="700" fill="#ffcf8a">BEFORE POSTING</text>
+      <text x="890" y="112" font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="13" fill="#d4d0ea">Redact names, paths and IDs.</text>
+      <text x="890" y="131" font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="13" fill="#d4d0ea">Attach build, GPU, driver, CPU,</text>
+      <text x="890" y="150" font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="13" fill="#d4d0ea">repro steps and screenshots.</text>
+      <text x="890" y="184" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="10.5" fill="#ffcf8a">NEVER SHARE GAME FILES</text>
+    </g>
+  </g>
+  <rect x="1" y="1" width="1178" height="238" rx="24" fill="none" stroke="#3f3d6e" stroke-width="1.6"/>
+</svg>

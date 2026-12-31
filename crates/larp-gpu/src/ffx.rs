@@ -4,13 +4,15 @@
 //! from the folder `LARP_FSR_PATH` names. FSR upscaling ([`crate::dlss`])
 //! and FSR frame generation ([`crate::dlssfg`]) call it through [`api`].
 //!
-//! The runtime is loaded and called by function pointer, not linked:
-//! nothing of AMD's is part of this program. Its API is the public one of
-//! the SDK's headers (`ffx_api.h`, `dx12/ffx_api_dx12.h`, `ffx_upscale.h`,
-//! `ffx_framegeneration.h`): five calls taking chains of descriptions, each
-//! headed by its type and the next in the chain. The loader picks, for each
-//! effect, the newest version the device has (FSR 4 on the AMD cards that
-//! have it, else FSR 3.1); [`prepare`] says which versions it offers.
+//! The package carries the FidelityFX SDK 2.4.0 runtime: upscaler 4.1.2 and
+//! frame generation 4.0.2. The runtime is loaded and called by function
+//! pointer, not linked: nothing of AMD's is part of this program. Its API is
+//! the public one of the SDK's headers (`ffx_api.h`, `dx12/ffx_api_dx12.h`,
+//! `ffx_upscale.h`, `ffx_framegeneration.h`): five calls taking chains of
+//! descriptions, each headed by its type and the next in the chain. The
+//! loader picks, for each effect, the newest version the device has (FSR 4.x
+//! on the AMD cards the SDK supports — 2.4.0 lists RDNA 2 / RX 6000 and
+//! newer — else FSR 3.1); [`prepare`] says which versions it offers.
 
 use std::ffi::c_void;
 use std::sync::OnceLock;

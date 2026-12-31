@@ -1,0 +1,185 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="520" viewBox="0 0 1200 520" role="img" aria-labelledby="title desc">
+  <title id="title">PascalVice</title>
+  <desc id="desc">An animated violet graphics chip over a coral coastal sunset and circuit traces, with the PascalVice wordmark and status strip.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="0.7">
+      <stop stop-color="#070a18"/><stop offset=".52" stop-color="#13102c"/><stop offset="1" stop-color="#2b143d"/>
+    </linearGradient>
+    <linearGradient id="sun" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#ffe9a6"/><stop offset=".45" stop-color="#ff9a7d"/><stop offset="1" stop-color="#ef5ca1"/>
+    </linearGradient>
+    <radialGradient id="sunGlow" cx=".5" cy=".5" r=".5">
+      <stop stop-color="#ff8f9f" stop-opacity=".38"/><stop offset="1" stop-color="#ff8f9f" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="chip" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#c4c2ff"/><stop offset=".22" stop-color="#3a3870"/><stop offset=".7" stop-color="#1a1834"/><stop offset="1" stop-color="#6c4796"/>
+    </linearGradient>
+    <linearGradient id="die" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#262456"/><stop offset="1" stop-color="#743d8d"/>
+    </linearGradient>
+    <linearGradient id="word" x1="0" y1="0" x2="1" y2=".15">
+      <stop stop-color="#c9beff"/><stop offset="1" stop-color="#ff9aaf"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop stop-color="#8b7bff"/><stop offset=".5" stop-color="#ff6f9c"/><stop offset="1" stop-color="#70dfed"/>
+    </linearGradient>
+    <linearGradient id="scan" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#9df3ff" stop-opacity="0"/><stop offset=".5" stop-color="#9df3ff" stop-opacity=".55"/><stop offset="1" stop-color="#9df3ff" stop-opacity="0"/>
+    </linearGradient>
+    <pattern id="grid" width="30" height="30" patternUnits="userSpaceOnUse">
+      <path d="M30 0H0v30" fill="none" stroke="#9b87d9" stroke-opacity=".13"/>
+    </pattern>
+    <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#8f85c8" fill-opacity=".3"/>
+    </pattern>
+    <clipPath id="frame"><rect x="1" y="1" width="1198" height="518" rx="28"/></clipPath>
+    <clipPath id="solar"><circle cx="985" cy="165" r="112"/></clipPath>
+    <clipPath id="dieClip"><rect x="-86" y="-58" width="172" height="116" rx="8"/></clipPath>
+    <filter id="soft" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="14"/>
+    </filter>
+    <style>
+      .flow { stroke-dasharray: 8 56; animation: flow 3.2s linear infinite; }
+      .flow.b { animation-duration: 4.4s; animation-delay: -1.2s; }
+      .flow.c { animation-duration: 5.2s; animation-delay: -2.6s; }
+      @keyframes flow { to { stroke-dashoffset: -128; } }
+      .blink { animation: blink 1.8s ease-in-out infinite; }
+      .blink.b { animation-delay: -.6s; }
+      .blink.c { animation-delay: -1.2s; }
+      @keyframes blink { 0%,100% { opacity: 1; } 50% { opacity: .25; } }
+      .spin { transform-origin: 985px 165px; animation: spin 46s linear infinite; }
+      @keyframes spin { to { transform: rotate(360deg); } }
+      .sweep { animation: sweep 3.8s ease-in-out infinite; }
+      @keyframes sweep { 0%, 12% { transform: translateY(-78px); opacity: 0; } 20% { opacity: 1; } 76% { opacity: 1; } 88%, 100% { transform: translateY(66px); opacity: 0; } }
+      .twinkle { animation: blink 3.4s ease-in-out infinite; }
+      .twinkle.b { animation-duration: 4.2s; animation-delay: -1.4s; }
+      .twinkle.c { animation-duration: 5.1s; animation-delay: -2.9s; }
+    </style>
+  </defs>
+
+  <g clip-path="url(#frame)">
+    <rect width="1200" height="520" fill="url(#bg)"/>
+    <rect x="560" width="640" height="520" fill="url(#grid)"/>
+    <rect x="560" width="640" height="520" fill="url(#dots)" opacity=".5"/>
+    <circle cx="985" cy="165" r="330" fill="url(#sunGlow)"/>
+
+    <!-- light beams -->
+    <g fill="#8b7bff" opacity=".05">
+      <path d="M688 0h84L592 520h-84z"/>
+      <path d="M842 0h30L716 520h-30z"/>
+    </g>
+
+    <!-- stars -->
+    <g fill="#cfc8ff">
+      <circle cx="640" cy="64" r="1.6" class="twinkle"/><circle cx="725" cy="112" r="1.2" class="twinkle b"/>
+      <circle cx="1132" cy="86" r="1.8" class="twinkle c"/><circle cx="1170" cy="196" r="1.3" class="twinkle"/>
+      <circle cx="682" cy="212" r="1.4" class="twinkle b"/><circle cx="768" cy="46" r="1.2" class="twinkle"/>
+      <circle cx="1096" cy="302" r="1.4" class="twinkle c"/><circle cx="881" cy="42" r="1.1" class="twinkle b"/>
+      <circle cx="1030" cy="46" r="1.3" class="twinkle"/><circle cx="612" cy="142" r="1" class="twinkle c"/>
+    </g>
+
+    <!-- sun -->
+    <circle cx="985" cy="165" r="146" fill="none" stroke="#ffb7bc" stroke-opacity=".32" stroke-dasharray="2 8" class="spin"/>
+    <circle cx="985" cy="165" r="128" fill="none" stroke="#ffcf9d" stroke-opacity=".2"/>
+    <circle cx="985" cy="165" r="112" fill="url(#sun)"/>
+    <g clip-path="url(#solar)" stroke="#4c2359">
+      <path d="M850 196h275m-275 13h275m-275 17h275m-275 21h275m-275 25h275m-275 26h275" stroke-width="4"/>
+    </g>
+    <g clip-path="url(#solar)" fill="#ffd9a3" opacity=".55">
+      <rect x="900" y="70" width="8" height="9" rx="1"/><rect x="930" y="70" width="4" height="9" rx="1"/>
+      <rect x="902" y="96" width="5" height="5" rx="1"/><rect x="1038" y="110" width="7" height="7" rx="1"/>
+    </g>
+
+    <!-- skyline -->
+    <path fill="#11122b" d="M560 455v-8h92v-16h22v-24h14v19h34v8h38v-38h26v-22h10v22h24v32h42v-84h15v-22h9v22h12v86h15v-28h22v-24h12v24h30v36h26v-48h36v-11h20v11h28v42h26v-24h66v45H560z"/>
+    <path fill="#0c0d21" d="M0 455h1200v65H0z"/>
+    <path fill="none" stroke="url(#accent)" stroke-opacity=".4" stroke-width="1" d="M0 455h1200"/>
+
+    <!-- circuit traces -->
+    <g fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+      <g stroke="#5c5786" stroke-opacity=".6">
+        <path d="M744 332h-67l-25 25h-68m162-4h-52l-42 42h-86m220-26h-58l-55 55h-58m412-82h54l35-35h65m-187 63h104l47-47h91m-248 60h137l34 34h51"/>
+        <path d="M817 360v28l-53 53m57-61v22l-29 29m192-67v29l43 43h114m-187-65v31l33 33"/>
+        <path d="M734 314h-76l-32 32m408-21h35l45-45h90m-201 98h86l29-29h64"/>
+      </g>
+      <path class="flow" stroke="#70dfed" d="M744 332h-67l-25 25h-68"/>
+      <path class="flow b" stroke="#ff9aaf" d="M977 343h54l35-35h65"/>
+      <path class="flow c" stroke="#c6bbff" d="M817 388v22l-29 29"/>
+      <path class="flow b" stroke="#70dfed" d="M734 314h-76l-32 32"/>
+      <path class="flow" stroke="#ffb86c" d="M1070 412h86l29-29h64"/>
+    </g>
+    <g fill="#a293de">
+      <circle cx="556" cy="357" r="3"/><circle cx="538" cy="395" r="3"/><circle cx="587" cy="424" r="3"/>
+      <circle cx="1125" cy="307" r="3"/><circle cx="1180" cy="323" r="3"/><circle cx="1155" cy="417" r="3"/>
+    </g>
+    <g fill="#70dfed" class="blink">
+      <circle cx="598" cy="346" r="3"/><circle cx="1148" cy="280" r="3"/>
+    </g>
+    <circle cx="1154" cy="349" r="3" fill="#70dfed" class="blink b"/>
+
+    <!-- chip -->
+    <g transform="translate(882 268) rotate(-8)">
+      <rect x="-138" y="-100" width="276" height="200" rx="24" fill="#ff8fa8" opacity=".35" filter="url(#soft)"/>
+      <rect x="-134" y="-97" width="268" height="194" rx="22" fill="#0b0c1a" opacity=".8"/>
+      <g stroke="#ffc49d" stroke-width="2.5" opacity=".85" stroke-dasharray="3 9">
+        <path d="M-104-111h208M-104 111h208M-146-80v160M146-80v160"/>
+      </g>
+      <rect x="-134" y="-97" width="268" height="194" rx="20" fill="url(#chip)" stroke="#d5c9ff" stroke-opacity=".8" stroke-width="2"/>
+      <rect x="-111" y="-77" width="222" height="154" rx="11" fill="#1b1b38" stroke="#8982c2"/>
+      <rect x="-86" y="-58" width="172" height="116" rx="8" fill="url(#die)" stroke="#c18ff3"/>
+      <g clip-path="url(#dieClip)">
+        <rect class="sweep" x="-86" y="-4" width="172" height="16" fill="url(#scan)"/>
+      </g>
+      <path d="M-32-34h20l28 46 29-46h30L26 30H-2z" fill="url(#word)"/>
+      <path d="M-40 34h32m38-62h22" fill="none" stroke="#88e2ee" stroke-width="2"/>
+      <g fill="#bcb3eb">
+        <circle cx="-118" cy="-81" r="2"/><circle cx="118" cy="-81" r="2"/><circle cx="118" cy="81" r="2"/><circle cx="-118" cy="81" r="2"/>
+      </g>
+      <g fill="#ffd9a3" class="blink">
+        <circle cx="-118" cy="-81" r="2.6"/><circle cx="118" cy="81" r="2.6"/>
+      </g>
+    </g>
+
+    <!-- orbit dots -->
+    <g class="spin">
+      <circle cx="985" cy="19" r="3.5" fill="#ffe9a6"/>
+      <circle cx="985" cy="311" r="2.5" fill="#ff9aaf" opacity=".8"/>
+    </g>
+
+    <!-- left copy -->
+    <g font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif">
+      <rect x="64" y="58" width="374" height="32" rx="16" fill="#70dfed" fill-opacity=".1" stroke="#70dfed" stroke-opacity=".45"/>
+      <circle cx="85" cy="74" r="4" fill="#70dfed" class="blink"/>
+      <text x="99" y="78.5" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="12.5" font-weight="700" letter-spacing="1.7" fill="#9be9f2">OFFICIAL CONTINUATION OF PASCALVODKA</text>
+
+      <text x="60" y="205" font-size="94" font-weight="800" letter-spacing="-5" fill="#f8f5ff">Pascal<tspan fill="url(#word)">Vice</tspan></text>
+      <rect x="66" y="228" width="84" height="5" rx="2.5" fill="url(#accent)"/>
+
+      <text x="66" y="274" font-size="18.5" fill="#dcd8f3">An unofficial Windows compatibility layer for your own copy of</text>
+      <text x="66" y="301" font-size="18.5" fill="#dcd8f3">the supported Xbox Series title — built around NVIDIA GTX 10,</text>
+      <text x="66" y="328" font-size="18.5" fill="#dcd8f3">mesh-shader emulation and hardware the spec sheet forgot.</text>
+
+      <g font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="12" font-weight="700" letter-spacing="1.2">
+        <rect x="64" y="360" width="164" height="34" rx="10" fill="#11162f" stroke="#3c3f6e"/>
+        <circle cx="82" cy="377" r="3.5" fill="#70dfed"/><text x="94" y="381.5" fill="#cfe9f4">MESH EMULATION</text>
+        <rect x="236" y="360" width="120" height="34" rx="10" fill="#11162f" stroke="#3c3f6e"/>
+        <circle cx="254" cy="377" r="3.5" fill="#c6bbff"/><text x="266" y="381.5" fill="#dcd6ff">FSR · XeSS</text>
+        <rect x="364" y="360" width="172" height="34" rx="10" fill="#11162f" stroke="#3c3f6e"/>
+        <circle cx="382" cy="377" r="3.5" fill="#ff9aaf"/><text x="394" y="381.5" fill="#ffd6de">FRAME GENERATION</text>
+        <rect x="544" y="360" width="124" height="34" rx="10" fill="#11162f" stroke="#3c3f6e"/>
+        <circle cx="562" cy="377" r="3.5" fill="#ffb86c"/><text x="574" y="381.5" fill="#ffe2c2">OLDER CPUS</text>
+      </g>
+    </g>
+
+    <!-- status strip -->
+    <g font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="13" font-weight="700" letter-spacing="1.4">
+      <line x1="40" y1="458" x2="1160" y2="458" stroke="#4a4778" stroke-opacity=".7"/>
+      <circle cx="56" cy="491" r="4" fill="#7ef0c0" class="blink"/>
+      <text x="72" y="495.5" fill="#8ff2cd">ONLINE</text>
+      <text x="176" y="495.5" fill="#f0ecff">BUILD v0.9.24</text>
+      <text x="400" y="495.5" fill="#b9b4dc">PRIMARY TEST CARD · GTX 1080 Ti</text>
+      <text x="1160" y="495.5" text-anchor="end" fill="#8d89b5">WINDOWS 10 / 11 · D3D12 · GPL-3.0</text>
+    </g>
+  </g>
+  <rect x="1" y="1" width="1198" height="518" rx="28" fill="none" stroke="#514d8c" stroke-width="2"/>
+</svg>

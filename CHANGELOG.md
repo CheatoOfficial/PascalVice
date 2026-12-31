@@ -4,6 +4,64 @@ PascalVice continues PascalVODKA. For current downloads use [PascalVice Releases
 
 In the historical PascalVODKA numbering, 1.0.0-pv20 became 0.9.18 and 1.0.0-pv21 became 0.9.19. Earlier performance figures describe the builds and hardware named in their own entries, not the latest PascalVice release.
 
+## Unreleased (after 0.9.24)
+
+Merged into `main` since 0.9.24; no release has been built from these yet.
+
+**Added**
+
+- Keys F7, F8 and F9 can be left to mods instead of the layer's own controls:
+  `LARP_RESERVE_F7 = 1` leaves F7 to mods instead of toggling first person, `LARP_RESERVE_F8 = 1` leaves F8 instead of
+  cycling vehicle camera auto-center, and `LARP_RESERVE_F9 = 1` leaves F9 instead of toggling the performance overlay.
+  All three are off by default; a rebound key still works when a reserve switch is set. Not yet tried with a mod that
+  uses them (FasterMP uses F8 and F9). (#37)
+- `LARP_PERF_OVERLAY_COMPACT = 1` (also `true`, `on` or `yes`) hides the per-pool memory list in the performance overlay
+  while keeping the total VRAM used, target and budget. Off by default. (#38)
+
+**Fixed**
+
+- Changing the launcher's Screen mode, Traffic and people density, Frame-rate target, Light hang workaround
+  (`LARP_MESH_INDEXED = 0`) or Faster night lighting (`LARP_SKIP_PIPELINES`) no longer changes the pipeline cache
+  identity. Those switches are runtime-only and do not change shader or pipeline descriptions, so toggling them keeps
+  the same prepared pipeline cache. (#40)
+- `LARP_RESERVE_F7`, `LARP_RESERVE_F8`, `LARP_RESERVE_F9` and `LARP_SKIP_INTRO` no longer change the pipeline cache
+  identity either; they only affect gameinput key reservations or the bink intro skip. (#52)
+- Twelve more runtime HLE switches no longer change the pipeline cache identity: `LARP_RESERVE_F5`,
+  `LARP_DUALSENSE`, `LARP_HAPTICS_GAIN_DB`, `LARP_HAPTICS_LOG`, `LARP_PAD_EFFECTS_LOG`, `LARP_PAD_SECONDS`,
+  `LARP_SDL_PATH`, `LARP_SKIP_BINK`, `LARP_AUDIO_ASYNC`, `LARP_AUDIO_PRIORITY`, `LARP_XMA_HOLD_MS` and
+  `LARP_XMA_REFILL` only affect controller, audio or Bink runtime behavior, not shader or pipeline descriptions. (#58)
+
+**Docs**
+
+- PARITY.md records a pre-0.9.18 save load on a GTX 1060 6 GB (driver 582.78) with 0.9.22 at 1280x720 FSR 0.33:
+  5 h 04 m 42 s in exterior daylight gameplay, ending on the known `0x887A0006` card stop (not claimed fixed). (#39)
+- PARITY.md and CARRY.md mark the F7–F9 reserve switches and the compact performance overlay as restored. (#46)
+- Comments and the player guide now state the shipped FidelityFX SDK 2.4.0 runtime (upscaler 4.1.2, frame generation
+  4.0.2): AMD's loader picks FSR 4.x on supported AMD cards (the SDK notes list RDNA 2 / RX 6000 and newer; RX 6000 is
+  not yet measured with PascalVice) and FSR 3.1 elsewhere (GTX 10, RX 580, RDNA 1). FSR frame generation is 2x only. (#47)
+- README showcase refresh: animated banner, feature panels, GIF demos, hardware floor board and an **In the lab** status table covering unreleased work and open draft PRs. (#43)
+- README and guide infographics: centered showcase/buttons plus new setup, tuning, lab, CPU-fallback, benchmark, support and contributor diagrams across README and the player/developer docs. (#55)
+- PARITY.md records that all 21 `Package` licence paths in THIRD-PARTY-NOTICES.txt are present in the 0.9.24 package; Fermi/older-GPU and pre-SSE4.1 CPU status notes updated. (#53, #55)
+
+**Pending drafts — not merged, not in a release**
+
+- Legacy resource barriers for devices without enhanced barriers (draft PR #36): RX 580 reached the world with legacy
+  barrier translation; in testing and not merged.
+- CPU floor beyond AVX1 (draft PR #41): a baseline x86-64 engine (`vodka-v1.exe`), `--target core2` translation to
+  SSE4.1/SSSE3/SSE2 images for Core 2 and older CPUs, and launcher/loader selection. Native instruction tests and a
+  Bochs CPU-model smoke test pass; the in-game Core 2 run has not been done.
+- Launcher presets and hardware-aware Auto (draft PR #44): a Preset row with Auto (this PC), Potato (60 shown), Low,
+  Balanced, Quality, Ultra and Custom; `cargo test -p vice` passes and the built window was driven through its preset
+  and row-edit paths with Win32 messages. Not merged or tested in a release package.
+- FL 11_0 device creation fallback (draft PR #45): when `D3D12CreateDevice` at FL 12_0 fails, the host retries at
+  FL 11_0 before refusing; the Shader Model 6.6 and enhanced-barrier checks are unchanged. WARP tests pass; not yet run
+  on a Maxwell 1 card (GTX 750 Ti), and no compatibility claim is made.
+- High-end PC scaling (draft PRs #49, #50, #51): larger kept-mip, inflate and DStorage cache tiers plus an opt-in
+  `VICE_CONSOLE=series-x` test override (PR #49, with optional tuning notes in `docs/support.md`); engine worker scaling
+  on 16+ logical CPUs / 32 GiB+ RAM instead of the launcher's 4/4/2 pins (PR #50); and 1440p/2160p Auto resolution
+  suggestions clamped to the screen (PR #51, coordinated with PR #44's presets). Unit tests pass; GPU validation pending.
+  Not merged, not in a release.
+
 ## 0.9.24 (31 December 2026)
 
 - "Hang workaround" has a third choice, Light, which turns indexed mesh drawing off (`LARP_MESH_INDEXED = 0`). It is not a

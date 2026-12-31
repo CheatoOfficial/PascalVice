@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="270" viewBox="0 0 1180 270" role="img" aria-label="In the lab tracks: CPU floor with Core 2 PR 41 and pre-SSE4.1 research, GPU floor with RX 580 PR 36 and Maxwell 1 PR 45 plus Kepler and Fermi research notes, and launcher and high-end scaling with PRs 44, 49, 50 and 51.">
+  <title>In the lab: open tracks</title>
+  <defs>
+    <linearGradient id="lbg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#141a36"/><stop offset="1" stop-color="#0d1026"/></linearGradient>
+    <radialGradient id="lglow" cx=".5" cy=".5" r=".5"><stop stop-color="#70dfed" stop-opacity=".18"/><stop offset="1" stop-color="#70dfed" stop-opacity="0"/></radialGradient>
+    <pattern id="ldots" width="18" height="18" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#9a92d0" fill-opacity=".2"/></pattern>
+    <clipPath id="lclip"><rect x="1" y="1" width="1178" height="268" rx="24"/></clipPath>
+  </defs>
+  <g clip-path="url(#lclip)">
+    <rect width="1180" height="270" fill="url(#lbg)"/>
+    <rect x="760" width="420" height="270" fill="url(#ldots)"/>
+    <ellipse cx="1070" cy="24" rx="320" ry="240" fill="url(#lglow)"/>
+    <rect x="1" y="1" width="6" height="268" fill="#70dfed" fill-opacity=".85"/>
+    <text x="40" y="34" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="11" font-weight="700" letter-spacing="2" fill="#8c88b3">IN THE LAB / OPEN TRACKS, DRAFT PRS AND EXPERIMENTS</text>
+
+    <g>
+      <rect x="26" y="54" width="360" height="190" rx="16" fill="#0a0e22" fill-opacity=".82" stroke="#70dfed" stroke-opacity=".35"/>
+      <text x="46" y="82" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="12" font-weight="700" letter-spacing="1.2" fill="#70dfed">CPU FLOOR</text>
+      <g font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="13" fill="#d4d0ea">
+        <text x="46" y="110"><tspan font-weight="700" fill="#f6f3ff">Core 2 Penryn (SSE4.1)</tspan> - PR #41</text>
+        <text x="46" y="130">Bochs CPU smoke passes; in-game run pending.</text>
+        <text x="46" y="158"><tspan font-weight="700" fill="#f6f3ff">Older than SSE4.1</tspan> - research only</text>
+        <text x="46" y="178">Merom/Conroe, K10, Athlon 64 need a new</text>
+        <text x="46" y="196">SSE2/SSE3 lowering target; v1 engine exists.</text>
+      </g>
+      <rect x="46" y="208" width="150" height="24" rx="12" fill="#0d1126" stroke="#70dfed" stroke-opacity=".45"/>
+      <text x="121" y="224" text-anchor="middle" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="10" font-weight="700" fill="#70dfed">BASELINE v1 EXISTS</text>
+    </g>
+    <g>
+      <rect x="406" y="54" width="360" height="190" rx="16" fill="#0a0e22" fill-opacity=".82" stroke="#ffb1c4" stroke-opacity=".35"/>
+      <text x="426" y="82" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="12" font-weight="700" letter-spacing="1.2" fill="#ffb1c4">GPU FLOOR</text>
+      <g font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="13" fill="#d4d0ea">
+        <text x="426" y="110"><tspan font-weight="700" fill="#f6f3ff">RX 580 / Polaris</tspan> - PR #36</text>
+        <text x="426" y="130">Legacy barriers render the world; in testing.</text>
+        <text x="426" y="158"><tspan font-weight="700" fill="#f6f3ff">Maxwell 1 (GTX 750 Ti)</tspan> - PR #45</text>
+        <text x="426" y="178">FL 11_0 retry passes WARP; real card pending.</text>
+        <text x="426" y="200" fill="#a9a4cf">Kepler: needs SM lowering + legacy barriers.</text>
+        <text x="426" y="220" fill="#a9a4cf">Fermi / older: no practical path (SM 5.1, no EB).</text>
+      </g>
+    </g>
+    <g>
+      <rect x="786" y="54" width="368" height="190" rx="16" fill="#0a0e22" fill-opacity=".82" stroke="#c9beff" stroke-opacity=".35"/>
+      <text x="806" y="82" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="12" font-weight="700" letter-spacing="1.2" fill="#c9beff">LAUNCHER + HIGH-END SCALING</text>
+      <g font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="13" fill="#d4d0ea">
+        <text x="806" y="110"><tspan font-weight="700" fill="#f6f3ff">PR #44</tspan> - presets + hardware-aware Auto.</text>
+        <text x="806" y="138"><tspan font-weight="700" fill="#f6f3ff">PR #49</tspan> - larger cache tiers + VICE_CONSOLE.</text>
+        <text x="806" y="166"><tspan font-weight="700" fill="#f6f3ff">PR #50</tspan> - engine worker scaling on 32 GiB+ PCs.</text>
+        <text x="806" y="194"><tspan font-weight="700" fill="#f6f3ff">PR #51</tspan> - 1440p / 2160p resolution suggestions.</text>
+      </g>
+      <rect x="806" y="208" width="186" height="24" rx="12" fill="#0d1126" stroke="#c9beff" stroke-opacity=".45"/>
+      <text x="899" y="224" text-anchor="middle" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="10" font-weight="700" fill="#c9beff">UNIT TESTED / GPU PENDING</text>
+    </g>
+  </g>
+  <rect x="1" y="1" width="1178" height="268" rx="24" fill="none" stroke="#3f3d6e" stroke-width="1.6"/>
+</svg>

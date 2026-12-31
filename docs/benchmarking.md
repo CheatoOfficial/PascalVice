@@ -2,6 +2,10 @@
 
 Use a workload you have permission to run and describe. Never publish game files, saves, proprietary assets or unredacted logs. Share an authorized, cropped capture or trace summary only where it adds evidence.
 
+<p align="center">
+  <img src="art/benchmark-protocol.svg" alt="Matched benchmark protocol: same route, same settings, A-B-B-A alternate runs, separate rendered and shown rates, keep raw logs." width="1180">
+</p>
+
 1. Write down the exact baseline and candidate build or commit. Use the same GPU/VRAM, CPU, driver and OS. Note power or thermal limits, output and internal resolution, upscaler, frame-generation mode, FPS cap, and every override.
 2. Change one variable. Use the same cache state, scene, route, time of day, camera, and sampling interval; record run counts and order. Warm each build before measuring steady-state, or explicitly measure cold start separately. Alternate runs where practical.
 3. Report rendered FPS and frame time separately from presented/displayed FPS. Include median frame time, the definition and value of any low percentile, and obvious long gaps. Include GPU frame time only if the same instrumentation was enabled for both arms; note overhead or missing counters.

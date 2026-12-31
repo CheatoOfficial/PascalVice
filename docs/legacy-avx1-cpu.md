@@ -7,6 +7,10 @@ The game was compiled for the console's processor, so its own code uses AVX2, FM
 processors (`engine\vodka-v2.exe` for x86-64-v2, `engine\vodka-v1.exe` for x86-64 baseline, which the launcher picks by
 itself) is not enough: the game's files must be translated too, once per game build.
 
+<p align="center">
+  <img src="art/cpu-fallback.svg" alt="CPU fallback matrix: AVX2 uses the main engine, AVX1 uses vodka-v2 with victory-ivb images, Core 2 Penryn SSE4.1 uses vodka-v1 with victory-core2 images in testing, and CPUs older than SSE4.1 are research only." width="1180">
+</p>
+
 ## What to do
 
 Nothing: press Play. `PascalVice.exe` (named `PascalVODKA.exe` in 0.9.22) sees the processor, starts the matching engine,
@@ -20,8 +24,11 @@ If it does not work, `logs\translate.log` says why. By hand, or for another PC: 
 "C:\path\to\game" "C:\path\to\output"` (AVX1 for Sandy Bridge and up, or add a third argument `core2` for SSE4.1), then
 copy the `victory-ivb-*.dll` or `victory-core2-*.dll` files into `cache\images`.
 
-A processor without SSE4.1 (before Core 2 Penryn, 2008) cannot run the game. The AVX1 images need AVX, SSE4.2, POPCNT
-and AES-NI; the Core 2 images need SSE4.1, SSSE3, SSE3 and SSE2.
+Published releases support AVX1 (Sandy Bridge / Bulldozer) and newer. Core 2 Penryn (SSE4.1) support is in testing in draft PR #41; processors older than SSE4.1 are not supported yet. The AVX1 images need AVX, SSE4.2, POPCNT and AES-NI; the Core 2 images need SSE4.1, SSSE3, SSE3 and SSE2.
+
+## Older than Core 2 Penryn (pre-SSE4.1)
+
+Draft PR #41 adds a baseline `x86-64` engine (`vodka-v1.exe`) and a `--target core2` translation to SSE4.1/SSSE3/SSE2 title images; instruction tests and a Bochs CPU-model smoke test pass, while the in-game run is pending. Processors older than Core 2 Penryn (Merom/Conroe/Kentsfield with SSSE3 but no SSE4.1, AMD K10 with SSE4a but no SSSE3, Athlon 64 with SSE2/SSE3) are research only. They would need a second lowering target that emits only SSE2/SSE3, plus a matching CPUID gate in the launcher and loader. The baseline v1 engine already exists, so the work is mostly in the translator and test matrix; these CPUs are far below the game's practical CPU needs, so expect very low frame rates.
 
 ## How it works
 

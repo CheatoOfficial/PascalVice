@@ -1,8 +1,10 @@
 //! AMD FSR frame generation: the second of [`crate::dlssfg`]'s two
-//! generators, through AMD's runtime ([`crate::ffx`]), which runs the newest
-//! version the card has (FSR 4's frame generation on the cards that have
-//! it, else FSR 3.1's frame interpolation). It generates one frame to each
-//! of the title's.
+//! generators, through AMD's runtime ([`crate::ffx`], FidelityFX SDK 2.4.0,
+//! frame generation 4.0.2), which runs the newest version the card has (FSR
+//! 4's frame generation on the cards that have it, else FSR 3.1's frame
+//! interpolation). It generates one frame to each of the title's (2x —
+//! `FSR_MOST` in `dlssfg.rs`); the layer's own multi-frame pacing is not
+//! driven here.
 //!
 //! It is driven by hand (`frame-interpolation-api.md`, "Dispatch frame
 //! generation"): AMD's replacement swap chain is not made, since

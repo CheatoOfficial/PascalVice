@@ -2,6 +2,10 @@
 
 PascalVice welcomes testing on real hardware, docs and translations, bug triage, focused fixes, and graphics or performance research. You don't need a GTX 1080 Ti to contribute. If you haven't tested a change on Pascal hardware, say so.
 
+<p align="center">
+  <img src="docs/art/contributor-flow.svg" alt="Contributor loop: report or measure, branch, run the smallest test, open a draft PR with evidence, then review and ship." width="1180">
+</p>
+
 Please follow the [code of conduct](CODE_OF_CONDUCT.md), the [security policy](SECURITY.md), and the evidence and privacy rules below. GitHub is the canonical tracker; don't duplicate reports on the source mirrors or legacy archives.
 
 ## Find work

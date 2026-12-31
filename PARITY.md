@@ -12,8 +12,8 @@ An engine switch without a launcher row still works as a line in `PascalVice.ini
 | --- | --- |
 | Even waits in translated shaders (`LARP_EVEN_WAITS`, on by default) | Missing. Carry item 1. |
 | Lamp shadow memory order (`LARP_LAMP_SHADOW_FENCE`, on by default) | Missing. Carry item 1. |
-| Keys F7, F8 and F9 left to mods (`LARP_RESERVE_F7`, `_F8`, `_F9`); FasterMP uses F8 and F9 | Missing. Only `LARP_RESERVE_F5` is left. Carry item 5. |
-| Performance panel without the memory list (`LARP_PERF_OVERLAY_COMPACT`) | Missing. |
+| Keys F7, F8 and F9 left to mods (`LARP_RESERVE_F7`, `_F8`, `_F9`); FasterMP uses F8 and F9 | Back as `LARP_RESERVE_F7`, `LARP_RESERVE_F8`, `LARP_RESERVE_F9` (off by default) in [#37](https://github.com/CheatoOfficial/PascalVice/pull/37). Carry item 5. |
+| Performance panel without the memory list (`LARP_PERF_OVERLAY_COMPACT`) | Back as `LARP_PERF_OVERLAY_COMPACT=1` (off by default) in [#38](https://github.com/CheatoOfficial/PascalVice/pull/38). |
 | Settings changed from a file while the game runs (`LARP_SETTINGS_LIVE`) | Replaced by `set.` lines in the live switches file (`LARP_LIVE_SWITCHES`). |
 | Skip the images for CPUs without AVX2 (`LARP_NO_IVB`) | Replaced by `LARP_IVB`. |
 | Translator for CPUs without AVX2 (`tools/ivb`) | Lost in 0.9.18 and 0.9.19, back since 0.9.20. |
@@ -45,7 +45,7 @@ Tick one only with a run that shows it: build, card, scene, and the log or a rec
 - [ ] A `.dll` or `.asi` mod in `mods` loads, and `LARP_NO_MODS=1` stops it.
 - [ ] Ultrawide: the HUD and menus fit at 3440x1440.
 - [x] A CPU without AVX2 reaches the world. ([#34](https://github.com/CheatoOfficial/PascalVice/issues/34): i5-2500K with a GTX 1050 Ti on 0.9.22 `engine\vodka-v2.exe`; the log shows the translated `victory-ivb` images loaded, 54 minutes, normal exit, no device removal.)
-- [ ] A save from 0.9.17 loads.
+- [x] A save from 0.9.17 loads. (EVGA GTX 1060 6GB, driver 582.78, on 0.9.22 `engine\vodka.exe` at 1280x720 FSR 0.33; 11-slot pre-0.9.18 save profile loaded cleanly into exterior daylight gameplay, 5h 04m 42s across 3,459 5s windows, 22.7 median / 22.6 avg / 27.6 max fps, 0 dropped indirect executions, `no_room=0`, `level=0`, 0 panics, ended on `0x887A0006` at 5h04m.)
 - [ ] Night: cars near street lamps are neither white nor black.
 - [ ] Day, indoors (motel room 06): no glowing specks, and the phone is readable. Both faults are known in 0.9.22.
-- [ ] The package holds every licence text that THIRD-PARTY-NOTICES.txt lists.
+- [x] The package holds every licence text that THIRD-PARTY-NOTICES.txt lists. (Verified against `PascalVice-0.9.24.zip` release package: all 21/21 `Package` paths in `THIRD-PARTY-NOTICES.txt` — `LICENSE`, `engine\licenses\*`, `engine\meshemu\tools\*`, `engine\fsr\LICENSE.md`, `engine\xess\LICENSE.txt`, and `tools\ivb\python\*` — are present with 0 missing.)

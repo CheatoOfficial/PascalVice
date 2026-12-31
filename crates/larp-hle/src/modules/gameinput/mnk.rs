@@ -3777,7 +3777,7 @@ pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam: 
                         }
                         tracing::info!(unlocked, "mouse and keyboard: cursor lock toggled (F6)");
                     }
-                    0x77 /* VK_F8 */ if crate::vehicle::auto_center_hook_active() => {
+                    0x77 /* VK_F8 */ if !reserve_f8() && crate::vehicle::auto_center_hook_active() => {
                         match edit_vehicle_auto_center(AutoCenterMode::cycled) {
                             Ok(_) => tracing::info!(
                                 mode = vehicle_auto_center_mode().as_str(),
@@ -6885,4 +6885,10 @@ fn foot_mode_hotkey(key: usize) -> bool {
     let reserved = *RESERVED.get_or_init(|| std::env::var_os("LARP_RESERVE_F5").is_some_and(|v| v == "1"));
     // SAFETY: querying the current modifier state is a plain Win32 call.
     if reserved { key == 0x75 && (unsafe { GetAsyncKeyState(0x10) } < 0) } else { key == 0x74 }
+}
+
+/// `LARP_RESERVE_F8=1` leaves F8 (`0x77`) to mods (e.g. FasterMP) instead of cycling vehicle camera auto-center.
+fn reserve_f8() -> bool {
+    static RESERVED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *RESERVED.get_or_init(|| std::env::var_os("LARP_RESERVE_F8").is_some_and(|v| v == "1"))
 }

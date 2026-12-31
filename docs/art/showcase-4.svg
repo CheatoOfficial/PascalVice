@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="206" viewBox="0 0 1180 206" role="img" aria-label="Old silicon welcome.">
+  <title>Old silicon welcome.</title>
+  <defs>
+    <linearGradient id="c4bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#141a36"/><stop offset="1" stop-color="#0d1026"/></linearGradient>
+    <radialGradient id="c4glow" cx=".5" cy=".5" r=".5"><stop stop-color="#ffcf8a" stop-opacity=".2"/><stop offset="1" stop-color="#ffcf8a" stop-opacity="0"/></radialGradient>
+    <pattern id="c4dots" width="18" height="18" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#9a92d0" fill-opacity=".2"/></pattern>
+    <clipPath id="c4clip"><rect x="1" y="1" width="1178" height="204" rx="24"/></clipPath>
+    <clipPath id="c4pclip"><rect x="826" y="38" width="308" height="128" rx="10"/></clipPath>
+    <style>
+      .pulse-4 { animation: pulse-4 2.6s ease-in-out infinite; }
+      @keyframes pulse-4 { 0%,100% { opacity:.25; } 50% { opacity:1; } }
+      .slide-4 { animation: slide-4 3.6s linear infinite; }
+      @keyframes slide-4 { to { transform: translateX(-56px); } }
+    </style>
+  </defs>
+  <g clip-path="url(#c4clip)">
+    <rect width="1180" height="206" fill="url(#c4bg)"/>
+    <rect x="760" width="420" height="206" fill="url(#c4dots)"/>
+    <ellipse cx="1070" cy="30" rx="320" ry="190" fill="url(#c4glow)"/>
+    <rect x="1" y="1" width="6" height="204" fill="#ffcf8a" fill-opacity=".85"/>
+    <g transform="translate(40 70)">
+      <rect width="72" height="66" rx="18" fill="#ffcf8a" fill-opacity=".12" stroke="#ffcf8a" stroke-opacity=".6"/>
+      <g fill="none" stroke="#ffcf8a" stroke-width="2.2" stroke-linejoin="round"><rect x="14" y="14" width="44" height="36" rx="6"/><path d="M22 24h28M22 32h18"/><path d="M20 50v-6M30 50v-6M40 50v-6M50 50v-6M20 14V8M30 14V8M40 14V8M50 14V8" stroke-linecap="round" stroke-opacity=".65"/></g>
+    </g>
+    <text x="138" y="38" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="12" font-weight="700" letter-spacing="2.4" fill="#ffcf8a">04 / LEGACY · HARDWARE FLOOR</text>
+    <text x="136" y="86" font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="32" font-weight="800" fill="#f6f3ff">Old silicon welcome.</text>
+    <text x="138" y="120" font-size="16.5" fill="#d4d0ea">Baseline x86-64 engine, AVX1 fallback and Core 2 SSE4.1 image translation are in testing.</text><text x="138" y="144" font-size="16.5" fill="#d4d0ea">On the GPU side, non-enhanced-barrier cards like RX 580 are being brought up too.</text>
+    <rect x="138" y="154" width="110" height="26" rx="13" fill="#0d1126" stroke="#ffcf8a" stroke-opacity=".45"/><text x="193.0" y="171.2" text-anchor="middle" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="11" font-weight="700" letter-spacing="1" fill="#ffcf8a">AVX1 · v2</text><rect x="260" y="154" width="122" height="26" rx="13" fill="#0d1126" stroke="#ffcf8a" stroke-opacity=".45"/><text x="321.0" y="171.2" text-anchor="middle" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="11" font-weight="700" letter-spacing="1" fill="#ffcf8a">CORE 2 · v1</text><rect x="394" y="154" width="140" height="26" rx="13" fill="#0d1126" stroke="#ffcf8a" stroke-opacity=".45"/><text x="464.0" y="171.2" text-anchor="middle" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="11" font-weight="700" letter-spacing="1" fill="#ffcf8a">POLARIS · RX 580</text>
+    <rect x="820" y="32" width="320" height="140" rx="16" fill="#0a0e22" fill-opacity=".78" stroke="#ffcf8a" stroke-opacity=".26"/>
+    <text x="838" y="54" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="9.5" font-weight="700" letter-spacing="1.6" fill="#8c88b3">TRANSLATION TARGETS</text>
+    <g clip-path="url(#c4pclip)"><g transform="translate(838 66)" font-family="Consolas,monospace" font-size="10" font-weight="700" letter-spacing=".8"><g transform="translate(0 0)"><rect width="78" height="26" rx="13" fill="#0d1126" stroke="#ffcf8a" stroke-opacity=".55"/><circle cx="12" cy="13" r="2.8" fill="#ffcf8a" class="pulse-4" style="animation-delay:-0.0s"/><text x="21" y="16.8" fill="#ffe2bd">SSE2</text></g><g transform="translate(86 0)"><rect width="92" height="26" rx="13" fill="#0d1126" stroke="#ffcf8a" stroke-opacity=".55"/><circle cx="12" cy="13" r="2.8" fill="#ffcf8a" class="pulse-4" style="animation-delay:-0.35s"/><text x="21" y="16.8" fill="#ffe2bd">SSE4.1</text></g><g transform="translate(186 0)"><rect width="78" height="26" rx="13" fill="#0d1126" stroke="#ffcf8a" stroke-opacity=".55"/><circle cx="12" cy="13" r="2.8" fill="#ffcf8a" class="pulse-4" style="animation-delay:-0.7s"/><text x="21" y="16.8" fill="#ffe2bd">AVX1</text></g><g transform="translate(0 40)"><rect width="82" height="26" rx="13" fill="#0d1126" stroke="#ffcf8a" stroke-opacity=".55"/><circle cx="12" cy="13" r="2.8" fill="#ffcf8a" class="pulse-4" style="animation-delay:-1.0499999999999998s"/><text x="21" y="16.8" fill="#ffe2bd">AVX2</text></g><g transform="translate(90 40)"><rect width="86" height="26" rx="13" fill="#0d1126" stroke="#ffcf8a" stroke-opacity=".55"/><circle cx="12" cy="13" r="2.8" fill="#ffcf8a" class="pulse-4" style="animation-delay:-1.4s"/><text x="21" y="16.8" fill="#ffe2bd">FL 12_0</text></g><g transform="translate(184 40)"><rect width="104" height="26" rx="13" fill="#0d1126" stroke="#ffcf8a" stroke-opacity=".55"/><circle cx="12" cy="13" r="2.8" fill="#ffcf8a" class="pulse-4" style="animation-delay:-1.75s"/><text x="21" y="16.8" fill="#ffe2bd">LEGACY BAR</text></g></g></g>
+  </g>
+  <rect x="1" y="1" width="1178" height="204" rx="24" fill="none" stroke="#3f3d6e" stroke-width="1.6"/>
+</svg>

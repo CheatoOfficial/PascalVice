@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="200" viewBox="0 0 1180 200" role="img" aria-label="From download to play: verify the release checksum, extract and run PascalVice.exe, then press Play for first shader preparation with F9 and F10 in game.">
+  <title>From download to play</title>
+  <defs>
+    <linearGradient id="sbg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#141a36"/><stop offset="1" stop-color="#0d1026"/></linearGradient>
+    <radialGradient id="sglow" cx=".5" cy=".5" r=".5"><stop stop-color="#70dfed" stop-opacity=".18"/><stop offset="1" stop-color="#70dfed" stop-opacity="0"/></radialGradient>
+    <pattern id="sdots" width="18" height="18" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#9a92d0" fill-opacity=".2"/></pattern>
+    <clipPath id="sclip"><rect x="1" y="1" width="1178" height="198" rx="24"/></clipPath>
+  </defs>
+  <g clip-path="url(#sclip)">
+    <rect width="1180" height="200" fill="url(#sbg)"/>
+    <rect x="760" width="420" height="200" fill="url(#sdots)"/>
+    <ellipse cx="1070" cy="24" rx="320" ry="180" fill="url(#sglow)"/>
+    <rect x="1" y="1" width="6" height="198" fill="#70dfed" fill-opacity=".85"/>
+    <text x="40" y="32" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="11" font-weight="700" letter-spacing="2" fill="#8c88b3">FROM DOWNLOAD TO THE WORLD</text>
+
+    <rect x="40" y="52" width="340" height="124" rx="16" fill="#0a0e22" fill-opacity=".82" stroke="#70dfed" stroke-opacity=".35"/>
+    <text x="62" y="80" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="11" font-weight="700" letter-spacing="1.4" fill="#70dfed">01 / VERIFY</text>
+    <text x="62" y="114" font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="20" font-weight="800" fill="#f6f3ff">Download + checksum</text>
+    <text x="62" y="138" font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="13" fill="#d4d0ea">Grab the latest release ZIP and its .sha256 file.</text>
+    <text x="62" y="157" font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="13" fill="#d4d0ea">Compare SHA-256 before extracting.</text>
+
+    <path d="M387 114h22m-7-6 7 6-7 6" fill="none" stroke="#8c88b3" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="420" y="52" width="340" height="124" rx="16" fill="#0a0e22" fill-opacity=".82" stroke="#c9beff" stroke-opacity=".35"/>
+    <text x="442" y="80" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="11" font-weight="700" letter-spacing="1.4" fill="#c9beff">02 / EXTRACT + RUN</text>
+    <text x="442" y="114" font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="20" font-weight="800" fill="#f6f3ff">PascalVice.exe</text>
+    <text x="442" y="138" font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="13" fill="#d4d0ea">Unpack the whole archive to a writable folder.</text>
+    <text x="442" y="157" font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="13" fill="#d4d0ea">Run the launcher; pick your game folder if asked.</text>
+
+    <path d="M767 114h22m-7-6 7 6-7 6" fill="none" stroke="#8c88b3" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="800" y="52" width="340" height="124" rx="16" fill="#0a0e22" fill-opacity=".82" stroke="#ffb1c4" stroke-opacity=".35"/>
+    <text x="822" y="80" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="11" font-weight="700" letter-spacing="1.4" fill="#ffb1c4">03 / PRESS PLAY</text>
+    <text x="822" y="114" font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="20" font-weight="800" fill="#f6f3ff">First run prepares shaders</text>
+    <text x="822" y="138" font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="13" fill="#d4d0ea">Allow roughly 15-25 minutes once.</text>
+    <text x="822" y="157" font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="13" fill="#d4d0ea">In game, F9 shows stats and F10 opens settings.</text>
+  </g>
+  <rect x="1" y="1" width="1178" height="198" rx="24" fill="none" stroke="#3f3d6e" stroke-width="1.6"/>
+</svg>

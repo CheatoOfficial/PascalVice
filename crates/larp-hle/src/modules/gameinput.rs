@@ -406,12 +406,52 @@ pub(crate) fn set_first_person_key(vk: u8) {
     }
 }
 
+fn env_flag_one(var: &str) -> bool {
+    std::env::var_os(var).is_some_and(|v| v == "1")
+}
+
+/// `LARP_RESERVE_F7=1` leaves unmodified F7 (`0x76`) to mods instead of toggling first-person.
+fn reserve_f7() -> bool {
+    static RESERVED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *RESERVED.get_or_init(|| env_flag_one("LARP_RESERVE_F7"))
+}
+
+/// `LARP_RESERVE_F9=1` leaves unmodified F9 (`0x78`) to mods (e.g. FasterMP) instead of toggling the performance overlay.
+fn reserve_f9() -> bool {
+    static RESERVED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *RESERVED.get_or_init(|| env_flag_one("LARP_RESERVE_F9"))
+}
+
+#[inline]
+fn effective_reserved_vk(vk: u8, default_vk: u8, reserved: bool) -> u8 {
+    if reserved && vk == default_vk { 0 } else { vk }
+}
+
+fn active_first_person_key() -> u8 {
+    effective_reserved_vk(FIRST_PERSON_KEY.load(Ordering::Relaxed), 0x76, reserve_f7())
+}
+
+fn active_perf_key() -> u8 {
+    effective_reserved_vk(PERF_KEY.load(Ordering::Relaxed), 0x78, reserve_f9())
+}
+
+#[cfg(test)]
+#[test]
+fn reserve_f7_and_f9_suppress_default_keys_only() {
+    assert_eq!(effective_reserved_vk(0x76, 0x76, false), 0x76);
+    assert_eq!(effective_reserved_vk(0x76, 0x76, true), 0);
+    assert_eq!(effective_reserved_vk(0x7b, 0x76, true), 0x7b);
+    assert_eq!(effective_reserved_vk(0x78, 0x78, false), 0x78);
+    assert_eq!(effective_reserved_vk(0x78, 0x78, true), 0);
+    assert_eq!(effective_reserved_vk(0x7b, 0x78, true), 0x7b);
+}
+
 pub(crate) fn shortcut(vk: u8) -> bool {
-    vk != 0 && (vk == menu_key() || vk == FIRST_PERSON_KEY.load(Ordering::Relaxed) || is_perf_key(vk))
+    vk != 0 && (vk == menu_key() || vk == active_first_person_key() || is_perf_key(vk))
 }
 
 pub(crate) fn is_perf_key(vk: u8) -> bool {
-    vk != 0 && vk == PERF_KEY.load(Ordering::Relaxed)
+    vk != 0 && vk == active_perf_key()
 }
 
 pub(crate) fn set_perf_key(vk: u8) {
@@ -428,7 +468,7 @@ fn perf_key(mut keys: Vec<KeyState>, toggle: impl FnOnce()) -> Vec<KeyState> {
     thread_local! {
         static HELD: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
     }
-    let key = PERF_KEY.load(Ordering::Relaxed);
+    let key = active_perf_key();
     let was_held = HELD.with_borrow_mut(|held| {
         let previous = held.contains(&key);
         held.clear();
@@ -702,7 +742,7 @@ fn menu_held(pad: &PadState, keys: &[KeyState], back: u32, chord: bool) -> u32 {
     let toggle = menu_key();
     let shortcuts = [
         (if alt && toggle == 0x73 { 0 } else { toggle }, menu::TOGGLE),
-        (FIRST_PERSON_KEY.load(Ordering::Relaxed), menu::FIRST_PERSON),
+        (active_first_person_key(), menu::FIRST_PERSON),
         (0x26, menu::UP),
         (0x28, menu::DOWN),
         (0x25, menu::LEFT),
@@ -899,7 +939,7 @@ fn menu_back_sources_remain_distinct() {
 // B is joined across devices. Leave it down if any visible source is a
 // fresh press, including a script sharing slot zero with a physical pad.
 fn filter_menu_input(pad: &mut PadState, keys: &mut Vec<KeyState>, back: u32, closing: u32, chord: bool) -> u32 {
-    keys.retain(|key| key.virtual_key != FIRST_PERSON_KEY.load(Ordering::Relaxed) && !mnk::closing_key(key.virtual_key, closing));
+    keys.retain(|key| key.virtual_key != active_first_person_key() && !mnk::closing_key(key.virtual_key, closing));
     let mut pad_block = if back != 0 && back & !closing == 0 { B } else { 0 };
     if chord && closing & crate::settings::TOGGLE != 0 {
         pad_block |= VIEW | MENU;

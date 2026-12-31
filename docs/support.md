@@ -4,6 +4,10 @@ GitHub is the current home for [downloads](https://github.com/CheatoOfficial/Pas
 
 ## Verify and install 0.9.22
 
+<p align="center">
+  <img src="art/setup-steps.svg" alt="Three steps: verify the release checksum, extract and run PascalVice.exe, then press Play for first shader preparation with F9 and F10 in game." width="1180">
+</p>
+
 Download both assets from the [official v0.9.22 release](https://github.com/CheatoOfficial/PascalVice/releases/tag/v0.9.22). In PowerShell, from the download folder:
 
 ```powershell
@@ -25,6 +29,10 @@ For a manual upgrade from PascalVODKA, download and extract the new release into
 
 ## Common problems
 
+<p align="center">
+  <img src="art/support-flow.svg" alt="Player support flow: still preparing, 0x887A0006 freeze, VRAM or late textures, and what to redact before posting." width="1180">
+</p>
+
 | Symptom | What to check or report |
 | --- | --- |
 | Does not launch or stays on shader preparation | Report whether it is a fresh or warmed cache, how long it ran, the last progress message, and relevant lines from `logs\last.log`. If using a CPU without AVX2, see the [legacy CPU guide](legacy-avx1-cpu.md) and check `logs\translate.log`. |
@@ -32,6 +40,10 @@ For a manual upgrade from PascalVODKA, download and extract the new release into
 | White specks or blue haze indoors | Report location, time of day, lighting preset, and matched captures if possible. No verified fix is available in 0.9.22. |
 | Lower FPS or changed image quality | Include output and render resolution, upscaler and mode, frame generation, and target FPS. Disable the frame-rate target for a fixed-settings comparison. Read the [benchmark protocol](benchmarking.md). |
 | Unsupported GPU | A GTX 1080 Ti result does not generalise to every GPU. The RX 580 and other GPUs without enhanced barriers are not supported by 0.9.22. |
+
+## Upscaler and frame generation runtimes
+
+The package carries AMD's FidelityFX SDK 2.4.0 runtime (upscaler 4.1.2, frame generation 4.0.2), Intel's XeSS SDK 3.0.2 and NVIDIA Streamline 2.14.16 support (the NVIDIA DLLs are not redistributed). AMD's loader picks the newest FSR upscaler the card offers: FSR 4.x on supported AMD cards (the SDK 2.4.0 notes list RDNA 2 / RX 6000 and newer; RX 6000 has not been verified with PascalVice yet), otherwise FSR 3.1 on GTX 10, RX 580, RDNA 1 and other cards. FSR frame generation runs at 2x only (one generated frame per real frame). The engine logs name the versions the runtimes offer.
 
 ## Known problems and what we know so far
 
