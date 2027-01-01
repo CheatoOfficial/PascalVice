@@ -56,3 +56,12 @@ Set `LARP_LIVE_SWITCHES = <file>` in the launcher's ini. The engine rereads that
 | `mesh_indexed=0` or `=1` | Indexed mesh drawing, where `LARP_MESH_INDEXED` allows it |
 | `drain=<n>`, `off` or `default` | How many emulated mesh draws may be in flight. Works only if `LARP_MESH_DRAIN` was set at launch |
 | `drain=<n>@<program,program>` or `@all` | The same for the named programs only |
+
+## Diagnostics
+
+These switches are off by default, start with `LARP_LOG_` (runtime-only in the pipeline cache manifest),
+and do not change game behaviour.
+
+| Switch | Output |
+| --- | --- |
+| `LARP_LOG_PHONE_LUX=1` | Every 5 s after the title's lux-compression pass (`ComputeLuxCompressionInfoSmooth`, `3fe821a8916a4564`) is dispatched, logs the four floats of its small buffer bindings (expected `[L, 1/L, 8, 1/8]`, `L` the lux level from 0 to 256) with `floor_boost = max(1, L/24)` and `emissive_boost = max(1, L^2.5/2048)`, plus a one-time list of the pass's used bindings. Used to size the phone-screen floor (`LARP_PHONE_FLOOR`). |
