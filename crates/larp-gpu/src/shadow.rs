@@ -1643,12 +1643,21 @@ const WIDE_JOB: usize = 1 << 20;
 /// The snapshots noted while a submission is prepared
 /// (from, to, bytes), taken by [`take_snapshots`].
 static SNAPS: Mutex<Vec<(usize, usize, usize)>> = Mutex::new(Vec::new());
+static SNAPS_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// When a submission's refreshes are done and before its lists go to the
 /// card: takes the snapshots [`Shadow::writing`] noted.
 pub(crate) fn take_snapshots() {
+    if !SNAPS_PENDING.load(Ordering::Acquire) {
+        return;
+    }
     let _zone = larp_tracy::zone!("snapshots of ranges shaders may write");
-    let snaps = std::mem::take(&mut *SNAPS.lock().unwrap_or_else(|e| e.into_inner()));
+    let snaps = {
+        let mut guard = SNAPS.lock().unwrap_or_else(|e| e.into_inner());
+        let taken = std::mem::take(&mut *guard);
+        SNAPS_PENDING.store(false, Ordering::Release);
+        taken
+    };
     if snaps.is_empty() {
         return;
     }
@@ -3363,6 +3372,9 @@ impl Shadow {
         let mut snaps = SNAPS.lock().unwrap_or_else(|e| e.into_inner());
         let data = self.data as usize;
         snaps.extend(parts.into_iter().filter(|&(from, to)| from < to).map(|(from, to)| (data + from, at + from, to - from)));
+        if !snaps.is_empty() {
+            SNAPS_PENDING.store(true, Ordering::Release);
+        }
     }
 
     /// After the submission ran: copies the bytes its shaders wrote back
