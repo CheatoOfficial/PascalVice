@@ -77,6 +77,11 @@ Merged into `main` since 0.9.24; no release has been built from these yet.
   on 16+ logical CPUs / 32 GiB+ RAM instead of the launcher's 4/4/2 pins (PR #50); and 1440p/2160p Auto resolution
   suggestions clamped to the screen (PR #51, coordinated with PR #44's presets). Unit tests pass; GPU validation pending.
   Not merged, not in a release.
+- Mesh/draw recording optimizations and low-core translator worker sizing (draft PR #61): ported from
+  banjoouch/budgetultravice (mesh-index HLSL early-outs, meshemu job/source workspace reuse and lookup caches,
+  root-constant and corner-store lookup caching, a proxy.cpp batch reserve left source-only, and extra translator
+  workers on 4-8 thread CPUs). The `larp-gpu` meshemu and scheduler tests pass and the HLSL compiles; no GPU run and
+  low-core benchmarks are still pending. Not merged, not in a release.
 
 ## 0.9.24 (31 December 2026)
 
