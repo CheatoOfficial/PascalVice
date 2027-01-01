@@ -132,6 +132,10 @@ pub(crate) struct Shader {
     /// A compute program's part in the stand-in for the indirect light
     /// (`crate::ambient`), by its name in the container.
     pub(crate) ambient: Option<crate::ambient::Role>,
+    /// The title's lux-compression pass (`ComputeLuxCompressionInfoSmooth`,
+    /// hash `3fe821a8916a4564`): its output buffer holds `[L, 1/L, 8, 1/8]`
+    /// for the phone lux diagnostic (`crate::lux`, `LARP_LOG_PHONE_LUX=1`).
+    pub(crate) lux: bool,
 }
 
 /// A compute program that does nothing of use where no ray hits anything
@@ -297,6 +301,7 @@ fn shared_shader(stage: &'static str, full: blake3::Hash, bytes: Cow<'_, [u8]>) 
                 ray_work: RayWork::of(stage, &full.to_hex()[..16], &bytes),
                 // Before `bytes` is moved into the container.
                 ambient: (stage == "compute").then(|| crate::ambient::role(bytes.as_ref())).flatten(),
+                lux: crate::lux::is_lux_program(stage, &full.to_hex()[..16], &bytes),
                 container: bytes.into_owned(),
                 builder_spilled: OnceLock::new(),
                 translated: OnceLock::new(),
@@ -2231,6 +2236,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         unreplaced: OnceLock::new(),
         quad: OnceLock::new(),
         ambient: None,
+        lux: false,
     }))
 }
 
@@ -3378,7 +3384,7 @@ mod shed_tests {
         let _ = translated.set(normal);
         let quad_lock = OnceLock::new();
         let _ = quad_lock.set(quad);
-        Shader { stage, hash: "0123456789abcdef".to_owned(), cull: false, ray_work: RayWork::None, container: container.to_vec(), builder_spilled: OnceLock::new(), translated, compile_started: Default::default(), unreplaced: OnceLock::new(), quad: quad_lock, ambient: None }
+        Shader { stage, hash: "0123456789abcdef".to_owned(), cull: false, ray_work: RayWork::None, container: container.to_vec(), builder_spilled: OnceLock::new(), translated, compile_started: Default::default(), unreplaced: OnceLock::new(), quad: quad_lock, ambient: None, lux: false }
     }
     fn rebalance(t: &Translated) {
         if let Some(bytes) = t.dxil.lock().unwrap().take() {
