@@ -44,7 +44,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::core::{PCWSTR, w};
 
 use crate::art;
-use crate::choices::{Choices, GUARDED, HANG_GUARD, QUESTIONS, Size, extras, shape, sizes};
+use crate::choices::{
+    Choices, CpuTier, GUARDED, HANG_GUARD, Preset, QUESTIONS, Size, cpu_tier, extras, shape, sizes,
+};
 use crate::engine::{self, Folders};
 use crate::start::{End, News, Start, obstacle};
 use crate::system::{self, Together, say, wide};
@@ -72,7 +74,7 @@ const TICK: usize = 1;
 
 // Places and sizes for a screen at 100 %.
 const WIDTH: i32 = 468;
-const HEIGHT: i32 = 834;
+const HEIGHT: i32 = 868;
 const HEAD: i32 = 128;
 const EDGE: i32 = 24;
 const ANSWER: i32 = 158;
@@ -88,6 +90,7 @@ const LEAVE: usize = IDCANCEL as usize;
 const BROWSE: usize = 100;
 const FOLDER: usize = 101;
 const UPDATE: usize = 102;
+const PRESET: usize = 103;
 /// The resolutions; the lists of [`QUESTIONS`] follow.
 const LISTS: usize = 200;
 
@@ -95,6 +98,8 @@ const FOLDER_HINT: &str =
     "The folder of your own copy of the game, the one with game_scarlett_master.exe in it.";
 const SIZE_HINT: &str =
     "It may be larger than your screen: scaled down, the picture looks calmer. Larger is slower.";
+const PRESET_HINT: &str =
+    "A starting point for the rows below. Potato aims for 60 shown frames a second on the smallest cards: 30 real frames with 2x frame generation. Auto picks one for this PC. Changing any row yourself sets this to Custom.";
 
 #[derive(Clone, Copy, PartialEq)]
 enum State {
@@ -107,9 +112,10 @@ enum State {
 
 struct Window {
     handle: HWND,
-    labels: [HWND; 2 + QUESTIONS.len()],
+    labels: [HWND; 3 + QUESTIONS.len()],
     folder: HWND,
     browse: HWND,
+    preset: HWND,
     lists: [HWND; 1 + QUESTIONS.len()],
     hint: HWND,
     play: HWND,
@@ -147,6 +153,11 @@ struct Window {
     phase: Cell<u32>,
     /// What this PC is, shown when there is nothing else to explain.
     pc: String,
+    /// The PC, kept for the presets.
+    screen: Size,
+    memory: Option<f64>,
+    cpu: CpuTier,
+    cores: usize,
     /// The game's folder is being looked for.
     looking: Cell<bool>,
 }
@@ -280,11 +291,11 @@ impl Window {
                 )
             };
             let label = |text: &str| control(w!("STATIC"), text, SS_CENTERIMAGE, 0);
-            let list = |id| {
+            let combo = |control_id: usize| {
                 let style = (CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS) as u32
                     | WS_VSCROLL
                     | WS_TABSTOP;
-                let list = control(w!("COMBOBOX"), "", style, LISTS + id);
+                let list = control(w!("COMBOBOX"), "", style, control_id);
                 SetWindowSubclass(list, Some(control_procedure), 1, 0);
                 // The list that opens: dark, its scroll bar too.
                 let mut info = COMBOBOXINFO {
@@ -313,12 +324,24 @@ impl Window {
             let (card, memory) =
                 system::card().map_or((String::new(), None), |(name, gib)| (name, Some(gib)));
             let refresh = system::refresh();
-            let suggested = Choices::suggested(memory, screen);
+            let cpu = cpu_tier();
+            let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+            let suggested = Choices::suggested_for(memory, screen, cpu, cores);
             let best = suggested.size;
-            let mut choices = suggested.with(&at.answered());
+            let saved = at.answered();
+            let had_preset = saved.lines().any(|line| line.trim_start().starts_with("preset"));
+            let old_file = !saved.trim().is_empty() && !had_preset;
+            let mut choices = suggested.with(&saved);
             choices.refresh = refresh;
             choices.intel = card.to_ascii_lowercase().contains("intel");
             choices = at.followed(choices);
+            if old_file {
+                // A file from before presets existed: keep the answers the player had.
+                choices.preset = Preset::Custom;
+            } else if choices.preset != Preset::Custom {
+                let preset = choices.preset;
+                choices.apply_preset(preset, memory, screen, cpu, cores);
+            }
             let pc = [
                 Some(if card.is_empty() { "Graphics card not found".to_owned() } else { card.clone() }),
                 memory.map(|gib| format!("{gib:.0} GB")),
@@ -336,7 +359,7 @@ impl Window {
             }
 
             // Made in the order Tab goes through them, each after its label.
-            let mut labels = [null_mut(); 2 + QUESTIONS.len()];
+            let mut labels = [null_mut(); 3 + QUESTIONS.len()];
             let mut lists = [null_mut(); 1 + QUESTIONS.len()];
             labels[0] = label("Game folder");
             let folder = control(
@@ -352,8 +375,14 @@ impl Window {
                 BROWSE,
             );
             SetWindowSubclass(browse, Some(control_procedure), 1, 0);
-            labels[1] = label("Resolution");
-            lists[0] = list(0);
+            labels[1] = label("Preset");
+            let preset = combo(PRESET);
+            for choice in Preset::OFFERED {
+                add(preset, choice.label());
+            }
+            choose(preset, choices.preset.index());
+            labels[2] = label("Resolution");
+            lists[0] = combo(LISTS);
             for &(w, h) in &offered {
                 let note = if (w, h) == best { "  (recommended)" } else { "" };
                 add(lists[0], &format!("{w} x {h}   {}{note}", shape((w, h))));
@@ -363,8 +392,8 @@ impl Window {
                 offered.iter().position(|&s| s == choices.size).unwrap_or(0),
             );
             for (i, question) in QUESTIONS.iter().enumerate() {
-                labels[2 + i] = label(question.label);
-                lists[1 + i] = list(1 + i);
+                labels[3 + i] = label(question.label);
+                lists[1 + i] = combo(LISTS + 1 + i);
                 for answer in question.answers {
                     add(lists[1 + i], answer.text);
                 }
@@ -391,6 +420,7 @@ impl Window {
                 labels,
                 folder,
                 browse,
+                preset,
                 lists,
                 hint,
                 play,
@@ -418,6 +448,10 @@ impl Window {
                 share: Cell::new(None),
                 phase: Cell::new(0),
                 pc,
+                screen,
+                memory,
+                cpu,
+                cores,
                 looking: Cell::new(false),
             });
             SetWindowLongPtrW(handle, GWLP_USERDATA, &raw const *window as isize);
@@ -626,9 +660,13 @@ impl Window {
             // The text inside its field, which the window draws.
             put(self.folder, ANSWER + 9, Self::row(0) + 4, answer - 88 - 18, LINE - 8);
             put(self.browse, WIDTH - EDGE - 80, Self::row(0), 80, LINE);
-            for (i, &list) in self.lists.iter().enumerate() {
-                // The height is that of the opened list.
-                put(list, ANSWER, Self::row(1 + i), answer, 320);
+            put(self.preset, ANSWER, Self::row(1), answer, 320);
+            put(self.lists[0], ANSWER, Self::row(2), answer, 320);
+            for (i, &list) in self.lists[1..].iter().enumerate() {
+                put(list, ANSWER, Self::row(3 + i), answer, 320);
+            }
+            // The height is that of the opened list.
+            for &list in [self.preset, self.lists[0]].iter().chain(self.lists[1..].iter()) {
                 SendMessageW(list, CB_SETITEMHEIGHT, usize::MAX, self.px(LINE - 6) as isize);
                 SendMessageW(list, CB_SETITEMHEIGHT, 0, self.px(LINE - 2) as isize);
             }
@@ -665,6 +703,7 @@ impl Window {
         choices.game =
             engine::game_folder(&String::from_utf16_lossy(&text[..length.max(0) as usize]));
         choices.size = self.sizes[chosen(self.lists[0]).min(self.sizes.len() - 1)];
+        choices.preset = Preset::from_index(chosen(self.preset));
         for (i, question) in QUESTIONS.iter().enumerate() {
             choices.answers[i] = chosen(self.lists[1 + i]).min(question.answers.len() - 1);
         }
@@ -692,9 +731,16 @@ impl Window {
                 self.redraw(self.folder_field());
             }
             (FOLDER, EN_KILLFOCUS) => self.redraw(self.folder_field()),
+            (PRESET, CBN_SETFOCUS | CBN_DROPDOWN) => self.explain(PRESET_HINT),
+            (PRESET, CBN_SELCHANGE) => self.preset_chosen(),
             (LISTS, CBN_SETFOCUS | CBN_DROPDOWN) => self.explain(SIZE_HINT),
             (id, CBN_SETFOCUS | CBN_DROPDOWN) if id > LISTS && id <= LISTS + QUESTIONS.len() => {
                 self.explain(QUESTIONS[id - LISTS - 1].hint);
+            }
+            (id, CBN_SELCHANGE)
+                if id == LISTS || (id > LISTS && id <= LISTS + QUESTIONS.len()) =>
+            {
+                self.setting_changed();
             }
             (PLAY, BN_CLICKED) => {
                 // The second half of a hasty double-click means nothing.
@@ -710,6 +756,53 @@ impl Window {
                 _ => self.stop(),
             },
             _ => {}
+        }
+    }
+
+    /// The player picked a preset: fill the rows it stands for.
+    fn preset_chosen(&self) {
+        // SAFETY: a list of ours, asked for its chosen line.
+        let shown = Preset::from_index(unsafe { SendMessageW(self.preset, CB_GETCURSEL, 0, 0) }.max(0) as usize);
+        let mut choices = self.read();
+        if shown == Preset::Custom {
+            choices.preset = Preset::Custom;
+            *self.choices.borrow_mut() = choices;
+            self.explain(PRESET_HINT);
+            return;
+        }
+        let used = choices.apply_preset(shown, self.memory, self.screen, self.cpu, self.cores);
+        self.write_rows(&choices);
+        *self.choices.borrow_mut() = choices;
+        if shown == Preset::Auto {
+            self.explain(&format!(
+                "Auto picked {} for this PC ({:.0} GB card, {} CPU threads). Change any row to fine-tune it.",
+                used.label(),
+                self.memory.unwrap_or(0.0),
+                self.cores
+            ));
+        } else {
+            self.explain(PRESET_HINT);
+        }
+    }
+
+    /// Puts the choices into the lists, without the change notices a player's
+    /// own pick would send.
+    fn write_rows(&self, choices: &Choices) {
+        if let Some(index) = self.sizes.iter().position(|&s| s == choices.size) {
+            choose(self.lists[0], index);
+        }
+        for (i, _) in QUESTIONS.iter().enumerate() {
+            choose(self.lists[1 + i], choices.answers[i]);
+        }
+    }
+
+    /// The player changed a row by hand: it is no longer a preset.
+    fn setting_changed(&self) {
+        let mut choices = self.read();
+        if choices.preset != Preset::Custom {
+            choices.preset = Preset::Custom;
+            choose(self.preset, Preset::Custom.index());
+            *self.choices.borrow_mut() = choices;
         }
     }
 
@@ -802,7 +895,11 @@ impl Window {
         self.update_button();
         // No game launch or settings edits while the update copies local state.
         unsafe {
-            for &control in self.lists.iter().chain([&self.folder, &self.browse, &self.play]) {
+            for &control in self
+                .lists
+                .iter()
+                .chain([&self.folder, &self.browse, &self.play, &self.preset])
+            {
                 EnableWindow(control, i32::from(!installing));
             }
             InvalidateRect(self.play, null(), 0);
@@ -928,7 +1025,11 @@ impl Window {
             SetWindowTextW(self.play, if busy { w!("Stop") } else { w!("Play") });
             EnableWindow(self.play, 1);
             SetFocus(self.play);
-            for &control in self.lists.iter().chain([&self.folder, &self.browse]) {
+            for &control in self
+                .lists
+                .iter()
+                .chain([&self.folder, &self.browse, &self.preset])
+            {
                 EnableWindow(control, i32::from(!busy));
             }
             if busy {
@@ -1525,7 +1626,7 @@ unsafe extern "system" fn control_procedure(
         // SAFETY: what Windows gave us, handed on.
         return unsafe { DefSubclassProc(handle, message, wparam, lparam) };
     };
-    let list = window.lists.contains(&handle);
+    let list = window.lists.contains(&handle) || window.preset == handle;
     match message {
         WM_MOUSEMOVE => window.hover(handle, true),
         WM_MOUSELEAVE => window.hover(handle, false),

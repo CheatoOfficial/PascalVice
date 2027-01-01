@@ -34,6 +34,112 @@ const fn answer(
     }
 }
 
+/// A starting point for the settings rows. `Auto` picks one of the five
+/// tiers for this PC; `Custom` means a row was changed by hand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Preset {
+    Auto,
+    Potato,
+    Low,
+    Balanced,
+    Quality,
+    Ultra,
+    Custom,
+}
+
+impl Preset {
+    /// The presets in the order the window lists them.
+    pub const OFFERED: [Preset; 7] = [
+        Preset::Auto,
+        Preset::Potato,
+        Preset::Low,
+        Preset::Balanced,
+        Preset::Quality,
+        Preset::Ultra,
+        Preset::Custom,
+    ];
+
+    /// Its name in `vice.ini`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Preset::Auto => "auto",
+            Preset::Potato => "potato",
+            Preset::Low => "low",
+            Preset::Balanced => "balanced",
+            Preset::Quality => "quality",
+            Preset::Ultra => "ultra",
+            Preset::Custom => "custom",
+        }
+    }
+
+    /// As the window shows it.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Preset::Auto => "Auto (this PC)",
+            Preset::Potato => "Potato (60 shown)",
+            Preset::Low => "Low",
+            Preset::Balanced => "Balanced",
+            Preset::Quality => "Quality",
+            Preset::Ultra => "Ultra",
+            Preset::Custom => "Custom",
+        }
+    }
+
+    pub fn from_name(text: &str) -> Option<Self> {
+        Self::OFFERED.into_iter().find(|p| p.name() == text)
+    }
+
+    /// Where it sits in the window's list.
+    pub fn index(self) -> usize {
+        Self::OFFERED.iter().position(|&p| p == self).unwrap_or(6)
+    }
+
+    pub fn from_index(index: usize) -> Self {
+        Self::OFFERED.get(index).copied().unwrap_or(Preset::Custom)
+    }
+}
+
+/// What this processor can run, for the `Auto` preset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CpuTier {
+    /// AVX2 and FMA: Haswell / Excavator and newer.
+    Avx2,
+    /// AVX without AVX2: Sandy Bridge, Ivy Bridge, Bulldozer.
+    Avx1,
+    /// No AVX, but x86-64-v2: Nehalem, Westmere.
+    PreAvx,
+    /// SSE4.1 only: Core 2 Penryn and later without AVX.
+    Core2,
+    /// Older than SSE4.1.
+    Older,
+}
+
+pub fn cpu_tier() -> CpuTier {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+            return CpuTier::Avx2;
+        }
+        if std::arch::is_x86_feature_detected!("avx")
+            && std::arch::is_x86_feature_detected!("sse4.2")
+            && std::arch::is_x86_feature_detected!("popcnt")
+        {
+            return CpuTier::Avx1;
+        }
+        if std::arch::is_x86_feature_detected!("sse4.2") && std::arch::is_x86_feature_detected!("popcnt") {
+            return CpuTier::PreAvx;
+        }
+        if std::arch::is_x86_feature_detected!("sse4.1") && std::arch::is_x86_feature_detected!("ssse3") {
+            return CpuTier::Core2;
+        }
+        CpuTier::Older
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        CpuTier::Avx2
+    }
+}
+
 const TEXTURES: usize = 4;
 
 pub static QUESTIONS: [Question; 14] = [
@@ -264,6 +370,10 @@ pub const SHARE: usize = 11;
 pub const HANG_GUARD: usize = 12;
 pub const GUARDED: usize = 1;
 #[cfg(test)]
+const SHADOWS: usize = 5;
+#[cfg(test)]
+const CROWDS: usize = 6;
+#[cfg(test)]
 const VSYNC: usize = 13;
 const UPSCALER: usize = 1;
 const FRAMES: usize = 2;
@@ -337,6 +447,24 @@ fn shaped(screen: Size) -> Vec<Size> {
     if own.is_empty() { of(16.0 / 9.0) } else { own }
 }
 
+/// The largest offered resolution of `pixels` that fits the screen, following
+/// the screen's shape when one exists; when the screen's shape has nothing
+/// that small (21:9 at 1280x720, say), a smaller resolution of another shape
+/// with bars is chosen instead of a too-large one.
+fn fit_size(screen: Size, pixels: u32) -> Size {
+    let offered = shaped(screen);
+    let ceiling = pixels.min(screen.0.saturating_mul(screen.1).max(1));
+    let fits = |&&(w, h): &&Size| w.saturating_mul(h) <= ceiling;
+    offered
+        .iter()
+        .rev()
+        .find(fits)
+        .or_else(|| SIZES.iter().rev().find(|s| fits(s)))
+        .or(offered.first())
+        .copied()
+        .unwrap_or((1664, 936))
+}
+
 /// A resolution as text, such as `1920x1080`, if the engine takes it.
 pub fn size(text: &str) -> Option<Size> {
     let (w, h) = text.split_once(['x', 'X'])?;
@@ -374,6 +502,8 @@ pub struct Choices {
     /// rate"; not kept in the file.
     pub refresh: u32,
     pub size: Size,
+    /// The preset the rows follow; `Custom` after a row is changed by hand.
+    pub preset: Preset,
     /// For each of [`QUESTIONS`], which of its answers.
     pub answers: [usize; QUESTIONS.len()],
     /// The one request for administrator rights was turned down.
@@ -405,11 +535,94 @@ impl Choices {
             game: PathBuf::new(),
             refresh: 60,
             size: size.copied().unwrap_or((1664, 936)),
+            preset: Preset::Custom,
             answers,
             declined_admin: false,
             extras: Vec::new(),
             intel: false,
         }
+    }
+
+    /// What the window starts with on this PC: the `Auto` preset, which picks
+    /// one of Potato, Low, Balanced, Quality or Ultra from the card's memory,
+    /// the processor and its cores.
+    pub fn suggested_for(card_gib: Option<f64>, screen: Size, cpu: CpuTier, cores: usize) -> Self {
+        let mut choices = Self::suggested(card_gib, screen);
+        choices.preset = Preset::Auto;
+        choices.apply_preset(Preset::Auto, card_gib, screen, cpu, cores);
+        choices
+    }
+
+    /// The preset `Auto` stands for on a PC like this.
+    fn auto_preset(card_gib: Option<f64>, cpu: CpuTier, cores: usize) -> Preset {
+        if matches!(cpu, CpuTier::PreAvx | CpuTier::Core2 | CpuTier::Older) {
+            return Preset::Potato;
+        }
+        if card_gib.is_some_and(|g| g < 4.5) {
+            return Preset::Potato;
+        }
+        if cpu == CpuTier::Avx1 {
+            return Preset::Low;
+        }
+        match card_gib {
+            Some(g) if g > 11.5 && cores >= 8 => Preset::Ultra,
+            Some(g) if g > 7.5 => Preset::Quality,
+            _ => Preset::Balanced,
+        }
+    }
+
+    /// Sets the rows a preset stands for and returns the preset actually
+    /// used: `Auto` resolves to one of the tiers for this PC. Rows the
+    /// presets do not name (screen mode, add-ons, sharing, hang workaround,
+    /// VSync) keep what the player chose.
+    pub fn apply_preset(
+        &mut self,
+        preset: Preset,
+        card_gib: Option<f64>,
+        screen: Size,
+        cpu: CpuTier,
+        cores: usize,
+    ) -> Preset {
+        let used = if preset == Preset::Auto {
+            Self::auto_preset(card_gib, cpu, cores)
+        } else {
+            preset
+        };
+        if used == Preset::Custom {
+            self.preset = Preset::Custom;
+            return Preset::Custom;
+        }
+        let (pixels, quality, upscaler, textures, shadows, crowds, target) = match used {
+            Preset::Potato => (1280 * 720, "ultra", "fsr", "low", "near", "fewer", "60"),
+            Preset::Low => (1280 * 720, "low", "auto", "low", "near", "fewer", "60"),
+            Preset::Balanced => (1664 * 936, "medium", "auto", "medium", "all", "fewer", "60"),
+            Preset::Quality => (1920 * 1080, "high", "auto", "high", "all", "fewer", "screen"),
+            Preset::Ultra => (2560 * 1440, "high", "auto", "high", "all", "all", "screen"),
+            Preset::Auto | Preset::Custom => unreachable!(),
+        };
+        self.size = fit_size(screen, pixels);
+        for (key, name) in [
+            ("quality", quality),
+            ("upscaler", upscaler),
+            ("frames", "auto"),
+            ("generator", "auto"),
+            ("textures", textures),
+            ("shadows", shadows),
+            ("crowds", crowds),
+            ("target", target),
+            ("night", "correct"),
+        ] {
+            self.set_answer(key, name);
+        }
+        self.preset = preset;
+        used
+    }
+
+    /// Sets the answer named `name` to the question `key`, if both exist.
+    fn set_answer(&mut self, key: &str, name: &str) {
+        let Some(q) = QUESTIONS.iter().position(|q| q.key == key) else { return };
+        let Some(a) = QUESTIONS[q].answers.iter().position(|a| a.name == name) else { return };
+        self.answers[q] = a;
     }
 
     /// Whether nothing asks for the hang workaround: not its row, and no line
@@ -428,6 +641,7 @@ impl Choices {
             match key {
                 "game" => self.game = value.into(),
                 "resolution" => self.size = size(value).unwrap_or(self.size),
+                "preset" => self.preset = Preset::from_name(value).unwrap_or(Preset::Custom),
                 "declined_admin" => self.declined_admin = value == "yes",
                 _ => {
                     let answer = QUESTIONS.iter().position(|q| q.key == key).and_then(|q| {
@@ -452,6 +666,7 @@ impl Choices {
             String::from("; What PascalVice asked last time. Delete this file to start over.\r\n");
         let _ = write!(out, "game = {}\r\n", self.game.display());
         let _ = write!(out, "resolution = {}x{}\r\n", self.size.0, self.size.1);
+        let _ = write!(out, "preset = {}\r\n", self.preset.name());
         for (question, &a) in QUESTIONS.iter().zip(&self.answers) {
             let _ = write!(out, "{} = {}\r\n", question.key, question.answers[a].name);
         }
@@ -516,10 +731,17 @@ impl Choices {
         if now.is_some_and(|(k, v)| row_text(k, &v).eq_ignore_ascii_case(value)) {
             return;
         }
+        let mut changed = false;
         for (question, answer) in QUESTIONS.iter().zip(&mut self.answers) {
-            if let Some(found) = question.answers.iter().position(stands) {
+            if let Some(found) = question.answers.iter().position(stands)
+                && *answer != found
+            {
                 *answer = found;
+                changed = true;
             }
+        }
+        if changed {
+            self.preset = Preset::Custom;
         }
     }
 
@@ -795,6 +1017,150 @@ mod tests {
         }
         // An answers file from before the question existed.
         assert_eq!(given(&tested().with("frames = 2x")), ["mvfg"]);
+    }
+
+    #[test]
+    fn potato_preset_sets_every_row_it_stands_for() {
+        let mut c = tested();
+        assert_eq!(
+            c.apply_preset(Preset::Potato, Some(6.0), (1920, 1080), CpuTier::Avx2, 8),
+            Preset::Potato
+        );
+        assert_eq!(c.preset, Preset::Potato);
+        assert_eq!(c.size, (1280, 720));
+        assert_eq!(c.target(), Some(60));
+        let switches = c.switches();
+        let switches: Vec<(&str, &str)> = switches.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        for wanted in [
+            ("LARP_UPSCALER_SCALE", "0.333"),
+            ("LARP_UPSCALER", "fsr"),
+            ("LARP_FRAME_GENERATION", "2x"),
+            ("LARP_SWAPCHAIN_BUFFERS", "4"),
+            ("LARP_FRAME_GENERATOR", "mvfg"),
+            ("LARP_TARGET_SHOWN", "60"),
+            ("LARP_TARGET_FG", "auto"),
+            ("LARP_TEXTURE_DETAIL", "2"),
+            ("LARP_SKIP_SHADOW_MESH", "keep=1"),
+            ("LARP_CROWD_DENSITY", "0.45"),
+            ("LARP_TRAFFIC_DENSITY", "0.45"),
+            ("LARP_SKIP_PIPELINES", ""),
+        ] {
+            assert!(switches.contains(&wanted), "{wanted:?}");
+        }
+        // Rows the presets do not name keep the player's choices.
+        let mut c = tested().with("addons = none\r\nshare = on\r\nvsync = on\r\nhang_guard = light");
+        c.apply_preset(Preset::Potato, Some(6.0), (1920, 1080), CpuTier::Avx2, 8);
+        assert_eq!(c.answers[ADDONS], 2);
+        assert!(c.shares());
+        assert!(c.switches().contains(&("LARP_VSYNC", "1".to_owned())));
+        assert!(c.switches().contains(&("LARP_MESH_INDEXED", "0".to_owned())));
+    }
+
+    #[test]
+    fn auto_preset_picks_a_tier_for_this_pc() {
+        let full = (2560, 1440);
+        let auto = |card, cpu, cores| Choices::suggested_for(card, full, cpu, cores);
+        let scale = |c: &Choices| {
+            c.switches().into_iter().find(|(k, _)| *k == "LARP_UPSCALER_SCALE").map(|(_, v)| v)
+        };
+        let target = |c: &Choices| c.switches().into_iter().find(|(k, _)| *k == "LARP_TARGET_SHOWN").map(|(_, v)| v);
+
+        let ultra = auto(Some(16.0), CpuTier::Avx2, 16);
+        assert_eq!(ultra.preset, Preset::Auto);
+        assert_eq!(ultra.size, (2560, 1440));
+        assert_eq!(scale(&ultra).as_deref(), Some("0.8"));
+        assert_eq!(target(&ultra).as_deref(), Some("60")); // "screen" with refresh 60 by default
+        assert_eq!(ultra.answers[2], 4); // frames Auto
+        assert_eq!(QUESTIONS[CROWDS].answers[ultra.answers[CROWDS]].name, "all");
+        assert_eq!(QUESTIONS[TEXTURES].answers[ultra.answers[TEXTURES]].name, "high");
+
+        let quality = auto(Some(8.0), CpuTier::Avx2, 8);
+        assert_eq!(quality.preset, Preset::Auto);
+        assert_eq!(quality.size, (1920, 1080));
+        assert_eq!(scale(&quality).as_deref(), Some("0.8"));
+        assert_eq!(QUESTIONS[TARGET].answers[quality.answers[TARGET]].name, "screen");
+
+        let balanced = auto(Some(6.0), CpuTier::Avx2, 4);
+        assert_eq!(balanced.size, (1664, 936)); // Balanced asks 1664x936; on a 2560x1440 screen picks that
+        assert_eq!(scale(&balanced).as_deref(), Some("0.667"));
+        assert_eq!(target(&balanced).as_deref(), Some("60"));
+        assert_eq!(balanced.answers[SHADOWS], 0);
+
+        let potato = auto(Some(4.0), CpuTier::Avx2, 8);
+        assert_eq!(potato.size, (1280, 720));
+        assert_eq!(scale(&potato).as_deref(), Some("0.333"));
+        assert_eq!(QUESTIONS[UPSCALER].answers[potato.answers[UPSCALER]].name, "fsr");
+        assert_eq!(QUESTIONS[SHADOWS].answers[potato.answers[SHADOWS]].name, "near");
+
+        let low = auto(Some(6.0), CpuTier::Avx1, 4);
+        assert_eq!(low.size, (1280, 720));
+        assert_eq!(scale(&low).as_deref(), Some("0.5"));
+        assert_eq!(QUESTIONS[UPSCALER].answers[low.answers[UPSCALER]].name, "auto");
+
+        assert_eq!(auto(Some(8.0), CpuTier::PreAvx, 4).size, (1280, 720));
+        assert_eq!(auto(Some(8.0), CpuTier::Core2, 4).size, (1280, 720));
+        assert_eq!(auto(None, CpuTier::Avx2, 8).size, (1664, 936));
+        // Ultra also needs enough threads for its crowds.
+        assert_eq!(auto(Some(16.0), CpuTier::Avx2, 4).size, (1920, 1080));
+    }
+
+    #[test]
+    fn a_chosen_preset_is_kept_in_the_file_and_a_changed_row_makes_it_custom() {
+        let mut c = tested();
+        c.apply_preset(Preset::Quality, Some(8.0), (1920, 1080), CpuTier::Avx2, 8);
+        assert!(c.text().contains("preset = quality"));
+        let back = tested().with(&c.text());
+        assert_eq!(back.preset, Preset::Quality);
+        assert_eq!(back.answers, c.answers);
+        assert_eq!(back.size, c.size);
+        assert_eq!(Preset::from_name("potato"), Some(Preset::Potato));
+        assert_eq!(Preset::from_name("nonsense"), None);
+        assert_eq!(tested().with("preset = nonsense").preset, Preset::Custom);
+
+        // A value from F10 that changes a row makes it Custom; one Auto already stands for keeps it.
+        let mut c = tested();
+        c.apply_preset(Preset::Balanced, Some(6.0), (1920, 1080), CpuTier::Avx2, 4);
+        c.follow("upscaler", "fsr");
+        assert_eq!(c.preset, Preset::Balanced);
+        c.follow("upscaler_mode", "performance");
+        assert_eq!(c.preset, Preset::Custom);
+        assert_eq!(QUESTIONS[0].answers[c.answers[0]].name, "low");
+    }
+
+    #[test]
+    fn presets_follow_the_screens_shape_and_never_ask_for_more_than_the_screen() {
+        let mut c = tested();
+        c.apply_preset(Preset::Balanced, Some(6.0), (1920, 1200), CpuTier::Avx2, 4);
+        assert_eq!(c.size, (1440, 900));
+        c.apply_preset(Preset::Quality, Some(8.0), (1366, 768), CpuTier::Avx2, 8);
+        assert_eq!(c.size, (1280, 720));
+        c.apply_preset(Preset::Ultra, Some(16.0), (3440, 1440), CpuTier::Avx2, 16);
+        assert_eq!(c.size, (2560, 1080));
+        c.apply_preset(Preset::Ultra, Some(16.0), (1920, 1080), CpuTier::Avx2, 16);
+        assert_eq!(c.size, (1920, 1080));
+        // An ultrawide screen has no small 21:9 mode: Potato takes a 16:9 mode with bars
+        // instead of jumping up to 2560x1080.
+        for (preset, expected) in [
+            (Preset::Potato, (1280, 720)),
+            (Preset::Low, (1280, 720)),
+            (Preset::Balanced, (1664, 936)),
+        ] {
+            c.apply_preset(preset, Some(6.0), (3440, 1440), CpuTier::Avx2, 8);
+            assert_eq!(c.size, expected, "{preset:?} on 3440x1440");
+        }
+        c.apply_preset(Preset::Quality, Some(8.0), (3440, 1440), CpuTier::Avx2, 8);
+        assert_eq!(c.size, (1920, 1080));
+    }
+
+    #[test]
+    fn presets_have_unique_names_and_labels() {
+        for (i, p) in Preset::OFFERED.iter().enumerate() {
+            assert_eq!(p.index(), i);
+            assert_eq!(Preset::from_index(i), *p);
+            assert_eq!(Preset::from_name(p.name()), Some(*p));
+            assert!(Preset::OFFERED[..i].iter().all(|o| o.name() != p.name() && o.label() != p.label()));
+        }
+        assert_eq!(Preset::from_index(99), Preset::Custom);
     }
 
     #[test]
