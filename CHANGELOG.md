@@ -68,6 +68,10 @@ Merged into `main` since 0.9.24; no release has been built from these yet.
   on 16+ logical CPUs / 32 GiB+ RAM instead of the launcher's 4/4/2 pins (PR #50); and 1440p/2160p Auto resolution
   suggestions clamped to the screen (PR #51, coordinated with PR #44's presets). Unit tests pass; GPU validation pending.
   Not merged, not in a release.
+- Phone floor gate fix (draft PR #71): `LARP_PHONE_FLOOR=1` now reaches the phone-screen emissive rule even with
+  Night lighting = Correct; previously the phone pair only took the rule inside the daylight-boost gate, so the
+  floor option did nothing with the default skip list. Follow-up to #64; unit tests pass, not yet rebuilt or
+  tested in the game.
 
 ## 0.9.24 (31 December 2026)
 
