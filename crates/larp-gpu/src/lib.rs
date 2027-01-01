@@ -107,6 +107,8 @@ mod meshdrain;
 mod fillclose;
 mod foliage;
 mod formatviews;
+/// Phone lux read-back diagnostic (`LARP_LOG_PHONE_LUX=1`).
+mod lux;
 mod hairtables;
 mod halves;
 mod host;

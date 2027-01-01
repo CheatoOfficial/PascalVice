@@ -10893,6 +10893,96 @@ impl State {
         stores
     }
 
+    /// Phone lux read-back (`LARP_LOG_PHONE_LUX=1`, `crate::lux`): on a
+    /// throttled dispatch of `ComputeLuxCompressionInfoSmooth`, log the previous
+    /// sample of the small buffers it binds and record copies of fresh ones.
+    /// The first sample of a pipeline also logs every used binding. Off unless
+    /// the switch is set; no state or pipeline changes.
+    fn lux_probe(&mut self, list: &HostList, p: &HostPipeline, dims: [u32; 3]) {
+        if !crate::lux::on() {
+            return;
+        }
+        let Some(probe) = crate::lux::probe() else {
+            return;
+        };
+        if !probe.due() {
+            return;
+        }
+        probe.log_previous();
+        let Some(stage) = p.stages.first() else {
+            return;
+        };
+        let t = stage.translated();
+        let explore = probe.first_sight(&stage.shader.hash);
+        let roots = self.roots_ref(true);
+        let mut lines: Vec<String> = Vec::new();
+        let mut sources: Vec<(u64, u64)> = Vec::new();
+        for u in t.used.iter() {
+            let mut text = format!(
+                "kind={:?} root={:?} slot={} offset={} lower={} stride={} dwords={}",
+                u.kind, u.root, u.slot, u.table_offset_dwords, u.lower_bound, u.stride, u.dwords
+            );
+            let mut candidate: Option<(u64, u64)> = None;
+            match u.root {
+                RootType::Table => {
+                    if let Some(&Root::Table(table)) = roots.get(usize::from(u.slot)) {
+                        let handle = table + u64::from(u.table_offset_dwords) * 4;
+                        match crate::descriptor::view(handle) {
+                            Some(view) => {
+                                let (described, found) = crate::lux::describe_view(&view);
+                                text.push(' ');
+                                text.push_str(&described);
+                                if matches!(u.kind, ResourceType::Uav | ResourceType::Srv) {
+                                    candidate = found;
+                                }
+                            }
+                            None => text.push_str(" view=none"),
+                        }
+                    } else {
+                        text.push_str(" table=unset");
+                    }
+                }
+                RootType::Descriptor => match roots.get(usize::from(u.slot)) {
+                    Some(&Root::View(address, size)) => {
+                        text.push_str(&format!(" root_view at={address:#x} size={size}"));
+                        let small = size == 0
+                            || (u64::from(size) >= 16 && u64::from(size) <= crate::lux::MAX_CANDIDATE_BYTES);
+                        if matches!(u.kind, ResourceType::Uav | ResourceType::Srv) && small {
+                            let n = if size == 0 { 16 } else { u64::from(size) };
+                            candidate = Some((address, n));
+                            text.push_str(" candidate=true");
+                        }
+                    }
+                    _ => text.push_str(" root_view=unset"),
+                },
+                _ => {}
+            }
+            if let Some((address, len)) = candidate {
+                if sources.len() < crate::lux::SLOTS {
+                    sources.push((address, len));
+                } else {
+                    text.push_str(" (over the slot cap)");
+                }
+            }
+            lines.push(text);
+        }
+        if explore {
+            tracing::info!(
+                "phone lux: dispatch hash={} dims={}x{}x{} used={} candidates={}",
+                stage.shader.hash,
+                dims[0],
+                dims[1],
+                dims[2],
+                t.used.len(),
+                sources.len()
+            );
+            for line in &lines {
+                tracing::info!("phone lux: used {line}");
+            }
+        }
+        probe.record(list, &sources);
+    }
+
     /// Runs a dispatch on the host. `threads`: x, y and z count threads
     /// (`DispatchX` with the hardware's `USE_THREAD_DIMENSIONS`), else
     /// thread groups.
@@ -11016,6 +11106,11 @@ impl State {
         #[cfg(feature = "diagnostics")]
         self.note_views(list, true, None);
         inc_dispatched();
+        // Phone lux diagnostic (`LARP_LOG_PHONE_LUX=1`, `crate::lux`): the
+        // lux-compression dispatch above wrote its `[L, 1/L, 8, 1/8]` buffer.
+        if x != 0 && y != 0 && z != 0 && p.stages.first().is_some_and(|s| s.shader.lux) {
+            self.lux_probe(list, p, [x, y, z]);
+        }
         if x != 0 && y != 0 && z != 0 {
             if crate::rrraw::armed() {
                 self.raw_dispatched(list, p);

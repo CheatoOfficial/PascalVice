@@ -68,6 +68,10 @@ Merged into `main` since 0.9.24; no release has been built from these yet.
   on 16+ logical CPUs / 32 GiB+ RAM instead of the launcher's 4/4/2 pins (PR #50); and 1440p/2160p Auto resolution
   suggestions clamped to the screen (PR #51, coordinated with PR #44's presets). Unit tests pass; GPU validation pending.
   Not merged, not in a release.
+- Phone lux diagnostic (draft PR #72): opt-in `LARP_LOG_PHONE_LUX=1` runtime switch logs the title's lux buffer
+  from `ComputeLuxCompressionInfoSmooth` (`3fe821a8916a4564`, `[L, 1/L, 8, 1/8]`) every 5 s with its floor and
+  emissive boost ratios and a one-time used-binding list. Off by default; unit tests pass; GPU-tested in game
+  (L 256 outdoors at noon, 13.6 in the motel room). Not merged, not in a release.
 
 ## 0.9.24 (31 December 2026)
 
