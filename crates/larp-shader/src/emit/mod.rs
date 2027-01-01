@@ -698,7 +698,15 @@ pub fn translate_rr_raw(container: &[u8], raw: RrRaw) -> Result<HostShader, Shad
 }
 // rr-raw:end
 
-/// [`translate`] with the daylight phone-screen emissive rules active. Used only for the
+/// Whether the opt-in phone-screen emissive floor is enabled (`LARP_PHONE_FLOOR=1`).
+/// The phone pair must then take the emissive rule even when the daylight boost is off
+/// (Night lighting = Correct).
+pub fn phone_floor_wanted() -> bool {
+    by_hash::phone_floor_enabled()
+}
+
+/// [`translate`] with the phone-screen emissive rules active (the daylight boost, or the
+/// opt-in floor when `LARP_PHONE_FLOOR=1`). Used only for the
 /// phone's own pipeline pair `(5cbcffe7dfa18da4 mesh, 909d7b7af414d9e0 pixel)`; every other
 /// program or pipeline using 909d keeps the title's stock code so lamps, taillights and other
 /// screens are not over-brightened.

@@ -67,7 +67,7 @@ const PHONE_EMISSIVE: &[Code] = &include!("by_hash/phone_emissive.rs");
 /// adapted from DanShag/deVIant-2 0.4.6 (`73131f8261d5`, GPL-3.0-or-later).
 const PHONE_EMISSIVE_FLOOR: &[Code] = &include!("by_hash/phone_emissive_floor.rs");
 
-fn phone_floor_enabled() -> bool {
+pub(crate) fn phone_floor_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         std::env::var("LARP_PHONE_FLOOR")

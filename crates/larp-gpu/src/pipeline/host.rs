@@ -1679,18 +1679,25 @@ impl HostPipeline {
                 }
             }
         }
-        // The daylight phone-screen emissive boost is scoped to the phone's own mesh/pixel
+        // The phone-screen emissive rules are scoped to the phone's own mesh/pixel
         // pair (5cbcffe7dfa18da4 + 909d7b7af414d9e0). Other pipelines using 909d (lamps,
         // taillights, other screens) keep the title's stock translation.
         // VODKA 0.8 makes stages lean one by one (`LeanStages`); the phone's
         // pair is translated only where no stage of it is (as before, where
         // a pipeline was lean or not as a whole).
-        // The boost was tuned while the launchers skipped the programs that refresh
+        // The daylight boost was tuned while the launchers skipped the programs that refresh
         // the bounced light (`LARP_SKIP_PIPELINES`). With them running (the
         // launcher's "Night lighting: Correct", the default since pv4) it washes
         // the screen out to white by day, so it is kept only while that skip list
-        // is set. PascalVODKA dropped it for the same reason (132d24c8).
-        if stages.len() >= 2 && lean == LeanStages::None && !fallback && !stages[1].2 && phone_boost_wanted() {
+        // is set. PascalVODKA dropped it for the same reason (132d24c8). The opt-in
+        // floor (`LARP_PHONE_FLOOR=1`) is a separate choice and must apply regardless of
+        // the skip list; `active_phone_emissive()` picks it when enabled.
+        if stages.len() >= 2
+            && lean == LeanStages::None
+            && !fallback
+            && !stages[1].2
+            && phone_pair_wanted(phone_boost_wanted(), larp_shader::emit::phone_floor_wanted())
+        {
             let (first, pixel) = (stages[0].0, stages[1].0);
             if pixel.stage == "pixel"
                 && first.hash == "5cbcffe7dfa18da4"
@@ -1709,7 +1716,9 @@ impl HostPipeline {
                             tracing::info!(
                                 mesh = %first.hash,
                                 pixel = %pixel.hash,
-                                "phone screen: daylight emissive boost applied to this pipeline only"
+                                boost = phone_boost_wanted(),
+                                floor = larp_shader::emit::phone_floor_wanted(),
+                                "phone screen: emissive rule applied to this pipeline only"
                             );
                             Some(Arc::from(h.dxil))
                         }
@@ -4075,6 +4084,10 @@ fn phone_boost_wanted() -> bool {
     })
 }
 
+fn phone_pair_wanted(boost: bool, floor: bool) -> bool {
+    boost || floor
+}
+
 fn phone_boost_rule(forced: Option<&str>, skip: Option<&str>) -> bool {
     match forced.map(|v| v.trim().to_ascii_lowercase()) {
         Some(v) if matches!(v.as_str(), "1" | "on" | "true" | "yes") => true,
@@ -4085,7 +4098,7 @@ fn phone_boost_rule(forced: Option<&str>, skip: Option<&str>) -> bool {
 
 #[cfg(test)]
 mod phone_boost_tests {
-    use super::phone_boost_rule;
+    use super::{phone_boost_rule, phone_pair_wanted};
     #[test]
     fn boost_follows_the_skip_list() {
         assert!(!phone_boost_rule(None, None));
@@ -4093,5 +4106,13 @@ mod phone_boost_tests {
         assert!(phone_boost_rule(None, Some("f22a76fcb967ee59")));
         assert!(!phone_boost_rule(Some("0"), Some("f22a76fcb967ee59")));
         assert!(phone_boost_rule(Some("on"), None));
+    }
+
+    #[test]
+    fn floor_alone_takes_the_phone_pair() {
+        assert!(!phone_pair_wanted(false, false));
+        assert!(phone_pair_wanted(true, false));
+        assert!(phone_pair_wanted(false, true));
+        assert!(phone_pair_wanted(true, true));
     }
 }
