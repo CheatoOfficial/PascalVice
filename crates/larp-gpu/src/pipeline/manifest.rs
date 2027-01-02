@@ -72,6 +72,7 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_TICK_HOLD_USEFUL",
     "LARP_TICK_HOLD_VSYNC",
     "LARP_MESH_DRAIN",
+    "LARP_PHONE_EXPOSURE",
     "LARP_QUEUE_COALESCE",
     "LARP_CACHE_GC",
     // Which pipelines are made early, never how one is described.
@@ -1548,6 +1549,7 @@ mod tests {
             "LARP_CACHE_GC", "LARP_CACHE_GC_GRACE_DAYS",
             "LARP_D3D12_DRED",
             "LARP_MESH_DRAIN",
+            "LARP_PHONE_EXPOSURE",
             "LARP_THROTTLE_NV_COMPILER",
             "LARP_TEXEVENTS_DEFER_BLOCKED",
             "LARP_TEXEVENTS_WAIT_LOG",

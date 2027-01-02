@@ -5,6 +5,7 @@
 pub mod hooks;
 pub mod manifest;
 pub mod mips;
+pub mod phone_exposure;
 pub mod prompts;
 pub mod settings;
 pub mod sgd5;

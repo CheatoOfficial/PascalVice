@@ -30,6 +30,7 @@ Merged into `main` since 0.9.27; no release has been built from these yet.
 - The launcher updater removes the temporary folder of an earlier update that was cut off, for example by a power cut, once it is a day old (#120).
 - Split texture barriers keep their `SPLIT` half alone when the engine widens them for copies; it used to add a copy stage, which D3D12 does not allow. Ported from Tequila (BUZZARDGTA, recompdev#620). Not linked to a particular report.
 - A thread that waits for a fence without an event no longer misses its signal when the same batch also sets the fence back. Ported from Tequila (BUZZARDGTA, recompdev#624). Not linked to a particular report.
+- Opening or closing the phone no longer makes the game restart its exposure, which changed the picture's brightness in one jump. `LARP_PHONE_EXPOSURE = 0` restores the game's own behaviour. From Tequila (BUZZARDGTA, recompdev/tequila#632).
 
 **Pending drafts - not merged, not in a release**
 
