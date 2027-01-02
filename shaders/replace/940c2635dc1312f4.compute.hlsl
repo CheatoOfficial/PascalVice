@@ -183,28 +183,23 @@ float3 eval_probe_sh(uint shBase, int probeIdx, SHBasis b)
     uint elemOff = asuint(probeIdx) * 56u;
     uint4 u0 = shBuf.Load4(raw_off(shBase, elemOff));
     uint4 u1 = shBuf.Load4(raw_off(shBase, elemOff + 16u));
+
+    float3 acc = float3(f16tof32(u0.x), f16tof32(u0.x >> 16u), f16tof32(u0.y)) * b.b0;
+    acc.x = mad(f16tof32(u0.y >> 16u), b.b1, acc.x);
+    acc.y = mad(f16tof32(u0.w >> 16u), b.b1, acc.y);
+    acc.z = mad(f16tof32(u1.y >> 16u), b.b1, acc.z);
+    acc = mad(float3(f16tof32(u0.z), f16tof32(u0.z >> 16u), f16tof32(u0.w)), b.b2, acc);
+    acc = mad(float3(f16tof32(u1.x), f16tof32(u1.x >> 16u), f16tof32(u1.y)), b.b3, acc);
+    acc = mad(float3(f16tof32(u1.z), f16tof32(u1.z >> 16u), f16tof32(u1.w)), b.b4, acc);
+    uint r7xBits = u1.w >> 16u;
+
     uint4 u2 = shBuf.Load4(raw_off(shBase, elemOff + 32u));
+    acc = mad(float3(f16tof32(u2.x),    f16tof32(u2.x >> 16u), f16tof32(u2.y)),        b.b5, acc);
+    acc = mad(float3(f16tof32(u2.z),    f16tof32(u2.z >> 16u), f16tof32(u2.w)),        b.b6, acc);
+    acc = mad(float3(f16tof32(r7xBits), f16tof32(u2.y >> 16u), f16tof32(u2.w >> 16u)), b.b7, acc);
+
     uint2 u3 = shBuf.Load2(raw_off(shBase, elemOff + 48u));
-
-    float3 r0 = float3(f16tof32(u0.x),        f16tof32(u0.x >> 16u), f16tof32(u0.y));
-    float3 r1 = float3(f16tof32(u0.y >> 16u), f16tof32(u0.w >> 16u), f16tof32(u1.y >> 16u));
-    float3 r2 = float3(f16tof32(u0.z),        f16tof32(u0.z >> 16u), f16tof32(u0.w));
-    float3 r3 = float3(f16tof32(u1.x),        f16tof32(u1.x >> 16u), f16tof32(u1.y));
-    float3 r4 = float3(f16tof32(u1.z),        f16tof32(u1.z >> 16u), f16tof32(u1.w));
-    float3 r5 = float3(f16tof32(u2.x),        f16tof32(u2.x >> 16u), f16tof32(u2.y));
-    float3 r6 = float3(f16tof32(u2.z),        f16tof32(u2.z >> 16u), f16tof32(u2.w));
-    float3 r7 = float3(f16tof32(u1.w >> 16u), f16tof32(u2.y >> 16u), f16tof32(u2.w >> 16u));
-    float3 r8 = float3(f16tof32(u3.x),        f16tof32(u3.x >> 16u), f16tof32(u3.y));
-
-    float3 acc = r0 * b.b0;
-    acc = mad(r1, b.b1, acc);
-    acc = mad(r2, b.b2, acc);
-    acc = mad(r3, b.b3, acc);
-    acc = mad(r4, b.b4, acc);
-    acc = mad(r5, b.b5, acc);
-    acc = mad(r6, b.b6, acc);
-    acc = mad(r7, b.b7, acc);
-    acc = mad(r8, b.b8, acc);
+    acc = mad(float3(f16tof32(u3.x), f16tof32(u3.x >> 16u), f16tof32(u3.y)), b.b8, acc);
     return max(0.0f, acc);
 }
 
@@ -409,21 +404,26 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     float2 bnXY    = ((float2(noiseWord & 255u, (noiseWord >> 8u) & 255u) + 0.5f) * 0.00390625f) * 2.0f - 1.0f;
     uint   bnZBits = asuint(((float)((noiseWord >> 16u) & 255u) + 0.5f) * 0.00390625f);
 
+    // Precompute affine ray-dot-N transform once so both jitPos and every probe
+    // evaluate dot(reconstruct_ray(pNdc), N) in 2 scalar mads without keeping cam8/cam24/cam40 live.
+    const float3 rayDotN = float3(
+        dot(float3(cam8.z,  cam24.y, cam40.x), N),
+        dot(float3(cam8.w,  cam24.z, cam40.y), N),
+        dot(float3(cam24.x, cam24.w, cam40.z), N));
+    const float2 planeNScale = float2(2.0f * cam68.z * rayDotN.x, -2.0f * cam68.w * rayDotN.y);
+    const float  planeNBias  = mad(cam68.z - 1.0f, rayDotN.x, mad(1.0f - cam68.w, rayDotN.y, rayDotN.z));
+
     float  jitterScale = asfloat(cbMain_d[6].z); // +96 .z
     float2 jitterDir   = bnXY * jitterScale;
     uint2  jitPix      = uint2(mad(cellSizeF, jitterDir, fullPixF));
-    float2 jitNdc      = float2(
-        mad(cam68.z + cam68.z, (float)jitPix.x + 0.5f, -1.0f),
-        mad(-(cam68.w + cam68.w), (float)jitPix.y + 0.5f, 1.0f));
-    float3 jitRay   = reconstruct_ray(jitNdc, cam8, cam24, cam40);
     float  jitDepth = useAltDepth
         ? abs(altDepthTex.Load(int3(jitPix, 0)).x)
         : depthTex.Load(int3(jitPix, 0)).x;
-    float  jitZ     = cam8.x / ((cam8.y + 1.0f) - jitDepth);
-    float3 jitPos   = jitRay * jitZ;
+    float  jitZ       = cam8.x / ((cam8.y + 1.0f) - jitDepth);
+    float  jitRayDotN = mad((float)jitPix.x, planeNScale.x, mad((float)jitPix.y, planeNScale.y, planeNBias));
 
     float negPlaneD = -dot(posRel, N);
-    float relPlaneD = abs(dot(jitPos, N) + negPlaneD) * invLinearZ;
+    float relPlaneD = abs(mad(jitRayDotN, jitZ, negPlaneD)) * invLinearZ;
     float jitAtten  = mad(exp2(-10000.0f * (relPlaneD * relPlaneD)), 0.75f, 0.25f);
     float2 gridPos  = mad(jitAtten, jitterDir, fullPixF / cellSizeF);
 
@@ -476,15 +476,15 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
                 }
 
                 uint pWord0 = pRaw.x;
-                float2 pUV  = (float2(pWord0 & 8191u, (pWord0 >> 13u) & 8191u) + 0.5f) * cam68.zw;
-                float2 pNdc = float2(mad(pUV.x, 2.0f, -1.0f), mad(pUV.y, -2.0f, 1.0f));
-                float3 pPos = reconstruct_ray(pNdc, cam8, cam24, cam40) * pZ;
+                float2 pPix = float2(pWord0 & 8191u, (pWord0 >> 13u) & 8191u);
+                float2 pUV  = (pPix + 0.5f) * cam68.zw;
                 float3 pN   = decode_norm8x3(pRaw.z);
 
                 float2 dGrid = mad(gridSizeF, pUV, -gridPos);
                 float wSpatial = exp2(-2.88539004f * dot(dGrid, dGrid));
                 float ndot     = max(0.0f, dot(pN, N));
-                float pPlaneD  = abs(dot(pPos, N) + negPlaneD) * invLinearZ;
+                float pRayDotN = mad(pPix.x, planeNScale.x, mad(pPix.y, planeNScale.y, planeNBias));
+                float pPlaneD  = abs(mad(pRayDotN, pZ, negPlaneD)) * invLinearZ;
                 float wPlane   = exp2(-500000.0f * (pPlaneD * pPlaneD));
                 float absDz    = abs(pZ - linearZ);
                 float wDepth   = saturate(mad(-1.33333337f, absDz * invSafeZ, 1.0f));
