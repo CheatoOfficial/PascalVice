@@ -6,6 +6,12 @@ chcp 65001 >nul
 set "ROOT=%~dp0..\.."
 set "GAME=%~1"
 set "OUT=%~2"
+set "TARGET=%~3"
+if "%TARGET%"=="" set "TARGET=ivb"
+if /i not "%TARGET%"=="ivb" if /i not "%TARGET%"=="core2" (
+  echo Unknown target "%TARGET%": use ivb (AVX1, 2011+ CPUs) or core2 (SSE4.1, Penryn 2008+).
+  goto :failed
+)
 if "%OUT%"=="" set "OUT=%ROOT%\cache\images"
 set "CONFIG=%ROOT%\PascalVice.ini"
 if not exist "%CONFIG%" set "CONFIG=%ROOT%\PascalVODKA.ini"
@@ -17,7 +23,7 @@ if not exist "%GAME%\game_scarlett_master.exe" (
   goto :failed
 )
 if exist "%~dp0python\python.exe" (
-  "%~dp0python\python.exe" -B "%~dp0aot_patch_pe.py" --game-dir "%GAME%" --out-dir "%OUT%" || goto :failed
+  "%~dp0python\python.exe" -B "%~dp0aot_patch_pe.py" --target %TARGET% --game-dir "%GAME%" --out-dir "%OUT%" || goto :failed
   goto :done
 )
 py -3.12 -c "import sys" 2>nul
@@ -32,7 +38,7 @@ if errorlevel 1 (
 )
 if not exist "%OUT%" mkdir "%OUT%"
 echo Translating the files in "%GAME%". This can take several minutes...
-py -3.12 "%~dp0aot_patch_pe.py" --game-dir "%GAME%" --out-dir "%OUT%" || goto :failed
+py -3.12 "%~dp0aot_patch_pe.py" --target %TARGET% --game-dir "%GAME%" --out-dir "%OUT%" || goto :failed
 :done
 echo.
 echo Done. Start the PascalVice launcher and press Play.

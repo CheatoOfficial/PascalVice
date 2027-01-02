@@ -167,22 +167,98 @@ fn avx2() -> bool {
     }
 }
 
+/// The x86-64-v3 features `vodka.exe` is built to use.
+pub(crate) fn cpu_v3() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("fma")
+            && std::arch::is_x86_feature_detected!("bmi2")
+            && std::arch::is_x86_feature_detected!("lzcnt")
+            && std::arch::is_x86_feature_detected!("movbe")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        true
+    }
+}
+
+/// The x86-64-v2 features `vodka-v2.exe` is built to use.
+pub(crate) fn cpu_v2() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::arch::is_x86_feature_detected!("sse4.2")
+            && std::arch::is_x86_feature_detected!("popcnt")
+            && std::arch::is_x86_feature_detected!("ssse3")
+            && std::arch::is_x86_feature_detected!("cmpxchg16b")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        true
+    }
+}
+
+/// Whether the title's AVX1 translated files (`victory-ivb-*`) can run here: they are lowered to
+/// AVX1 + SSE4.2 + POPCNT + AES-NI.
+pub(crate) fn cpu_for_translation() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::arch::is_x86_feature_detected!("avx")
+            && std::arch::is_x86_feature_detected!("sse4.2")
+            && std::arch::is_x86_feature_detected!("popcnt")
+            && std::arch::is_x86_feature_detected!("aes")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        true
+    }
+}
+
+/// Whether the title's Core 2 translated files (`victory-core2-*`) can run here: they are
+/// lowered to SSE4.1, so they need a Penryn (2008) or later: SSE4.1, SSSE3, SSE3, SSE2.
+pub(crate) fn cpu_for_core2_translation() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::arch::is_x86_feature_detected!("sse4.1")
+            && std::arch::is_x86_feature_detected!("ssse3")
+            && std::arch::is_x86_feature_detected!("sse3")
+            && std::arch::is_x86_feature_detected!("sse2")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        true
+    }
+}
+
 impl Folders {
     pub fn engine(&self) -> PathBuf {
         self.root.join("engine")
     }
-    /// The engine: `vodka.exe`, built for x86-64-v3 (AVX2, FMA), or on a CPU
-    /// without AVX2 `vodka-v2.exe` beside it (x86-64-v2), when it is there.
+    /// The engine: `vodka.exe`, built for x86-64-v3 (AVX2, FMA); on a CPU without
+    /// those `vodka-v2.exe` beside it (x86-64-v2); and for CPUs older than that
+    /// `vodka-v1.exe` (plain x86-64, SSE2 only: Core 2 and earlier), each when present.
     pub fn program(&self) -> PathBuf {
+        let v3 = self.engine().join("vodka.exe");
         let v2 = self.engine().join("vodka-v2.exe");
-        // VICE_ENGINE=v2 or v3 picks one by hand (to test the fallback, or if detection is wrong).
-        let pick = std::env::var("VICE_ENGINE").unwrap_or_default();
-        let want_v2 = match pick.trim() {
-            "v2" => true,
-            "v3" => false,
-            _ => !avx2(),
-        };
-        if want_v2 && v2.is_file() { v2 } else { self.engine().join("vodka.exe") }
+        let v1 = self.engine().join("vodka-v1.exe");
+        // VICE_ENGINE=v1, v2 or v3 picks one by hand (to test the fallback, or if detection is wrong).
+        match std::env::var("VICE_ENGINE").unwrap_or_default().trim() {
+            "v1" if v1.is_file() => return v1,
+            "v2" if v2.is_file() => return v2,
+            "v3" => return v3,
+            _ => {}
+        }
+        if cpu_v3() {
+            v3
+        } else if v2.is_file() && cpu_v2() {
+            v2
+        } else if v1.is_file() {
+            v1
+        } else if v2.is_file() {
+            v2
+        } else {
+            v3
+        }
     }
     /// Save in the current format; keep earlier settings files as backups.
     pub fn answers(&self) -> PathBuf {
@@ -242,9 +318,12 @@ impl Folders {
     /// after an update of the title, need nothing else.
     pub fn translate(&self, choices: &Choices) -> io::Result<Child> {
         let (python, script) = self.translator();
+        let target = if cpu_for_translation() { "ivb" } else { "core2" };
         Command::new(python)
             .arg("-B")
             .arg(script)
+            .arg("--target")
+            .arg(target)
             .arg("--game-dir")
             .arg(&choices.game)
             .arg("--out-dir")

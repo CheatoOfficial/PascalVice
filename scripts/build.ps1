@@ -137,6 +137,11 @@ try {
         if ($ProfileData) { $v2 += "-Cprofile-use=$(Resolve-Path $ProfileData)" }
         $was = $env:CARGO_TARGET_DIR; $env:CARGO_TARGET_DIR = "$target-v2"
         try { Invoke-Cargo larp $v2 } finally { $env:CARGO_TARGET_DIR = $was }
+        # A third engine for CPUs older than x86-64-v2 (Core 2 and the first AMD x86-64: SSE2 only).
+        $v1 = @('-Ctarget-cpu=x86-64')
+        if ($ProfileData) { $v1 += "-Cprofile-use=$(Resolve-Path $ProfileData)" }
+        $was = $env:CARGO_TARGET_DIR; $env:CARGO_TARGET_DIR = "$target-v1"
+        try { Invoke-Cargo larp $v1 } finally { $env:CARGO_TARGET_DIR = $was }
     }
     Invoke-Cargo vice @('-Ctarget-feature=+crt-static')
 
@@ -159,7 +164,10 @@ try {
         'unicodedata.pyd', 'pythonw.exe') { Remove-Item "$own\$part" }
     [IO.File]::WriteAllText("$own\python312._pth", "python312.zip`r`n.`r`n..`r`n")
     Copy-To $engine "$target\release\vodka.exe", "$mesh\bin\d3d12.dll", "$mesh\bin\meshemu", "$root\apps\larp\ambient-live.txt", "$Runtimes\SDL3.dll"
-    if (-not $NoAvx2Engine) { Copy-Item "$target-v2\release\vodka.exe" "$engine\vodka-v2.exe" -Force -ErrorAction Stop }
+    if (-not $NoAvx2Engine) {
+        Copy-Item "$target-v2\release\vodka.exe" "$engine\vodka-v2.exe" -Force -ErrorAction Stop
+        Copy-Item "$target-v1\release\vodka.exe" "$engine\vodka-v1.exe" -Force -ErrorAction Stop
+    }
     Copy-To "$engine\D3D12" "$root\third-party\agility\D3D12Core.dll"
     Copy-To "$engine\fsr" ($files | Where-Object { $_[0] -like 'fsr\*' } | ForEach-Object { "$Runtimes\$($_[0])" })
     Copy-To "$engine\xess" ($files | Where-Object { $_[0] -like 'xess\*' } | ForEach-Object { "$Runtimes\$($_[0])" })
