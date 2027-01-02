@@ -20,6 +20,7 @@ Merged into `main` since 0.9.27; no release has been built from these yet.
 - The launcher updater now preserves an existing destination folder if it appears while a release is being staged.
 - The launcher updater checks the free space on its drive before downloading and says how much an update needs, instead of stopping partway on a full drive (#120).
 - The launcher updater removes the temporary folder of an earlier update that was cut off, for example by a power cut, once it is a day old (#120).
+- Opening or closing the phone no longer makes the game restart its exposure, which changed the picture's brightness in one jump. `LARP_PHONE_EXPOSURE = 0` restores the game's own behaviour. From Tequila (BUZZARDGTA, recompdev/tequila#632).
 
 **Pending drafts - not merged, not in a release**
 
