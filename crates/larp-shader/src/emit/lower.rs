@@ -3396,6 +3396,43 @@ pub fn set_host_max_wave(lanes: u32) {
     super::key::settings_changed();
 }
 
+/// Whether the host GPU runs waves of 64 lanes and no others (GCN), as
+/// [`set_host_min_wave`] said: it refuses a program that requires 32.
+static HOST_ONLY_WAVE64: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The host GPU's `WaveLaneCountMin`.
+pub fn set_host_min_wave(lanes: u32) {
+    HOST_ONLY_WAVE64.store(lanes == 64, std::sync::atomic::Ordering::Relaxed);
+    super::key::settings_changed();
+}
+
+/// See [`HOST_ONLY_WAVE64`].
+pub fn host_only_wave64() -> bool {
+    HOST_ONLY_WAVE64.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The wave size a program of `threads` a group declares to the host, for
+/// the one it is lowered for. A group of at most 32 threads is one wave on a
+/// host of 64 lanes alone, its threads in lanes 0..31 and no other lane
+/// active, which is what a wave of 32 is to every operation the lowering
+/// makes: it need not ask for one. A larger group would have two of its
+/// waves in one, and asks, and is refused.
+pub(super) fn declared_wave(lowered: Option<u32>, threads: Option<[u32; 3]>, only_wave64: bool) -> Option<u32> {
+    let one_wave = threads.is_some_and(|t| t.iter().product::<u32>() <= 32);
+    lowered.filter(|&n| !(only_wave64 && n == 32 && one_wave))
+}
+
+#[test]
+fn a_host_of_64_lanes_alone_is_not_asked_for_32_where_a_group_is_one_wave() {
+    let (small, large) = (Some([8, 4, 1]), Some([8, 8, 1]));
+    assert_eq!(declared_wave(Some(32), small, true), None);
+    assert_eq!(declared_wave(Some(32), large, true), Some(32));
+    assert_eq!(declared_wave(Some(64), small, true), Some(64));
+    // Any other host is asked as before.
+    assert_eq!(declared_wave(Some(32), small, false), Some(32));
+    assert_eq!(declared_wave(None, small, true), None);
+}
+
 /// The host GPU's `WaveLaneCountMax` (`0` when unknown).
 pub fn host_max_wave() -> u32 {
     #[cfg(test)]
@@ -5222,6 +5259,8 @@ impl<'a> Lower<'a> {
         if LANE_PAIRS.get() {
             self.s.pair_lanes(MEETING_MODE).map_err(|w| unsupported(0, w))?;
         }
+        // (not split: the program asks for waves of 32, and the host refuses it by name)
+        let _ = self.s.split_waves(host_only_wave64());
         // LarpCity #6131. When lanes leave a loop independently, the two halves can
         // wait for each other forever, including at an exchange in the loop test itself.
         let loop_barriers = self.halves.is_some()

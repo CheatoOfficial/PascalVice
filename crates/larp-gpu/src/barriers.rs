@@ -93,6 +93,8 @@ use windows::core::Interface;
 
 use crate::host::HostList;
 
+pub(crate) mod legacy;
+
 // D3D12_BARRIER_SYNC bits.
 pub(crate) const SYNC_NONE: u32 = 0;
 pub(crate) const SYNC_ALL: u32 = 0x1;
@@ -1564,7 +1566,7 @@ fn record_buffers_on(list: &ID3D12GraphicsCommandList7, barriers: &[Buffer]) {
     };
     // SAFETY: Buffer matches D3D12_BUFFER_BARRIER. Callers hold the
     // resources and the slice through this call on an open list.
-    unsafe { list.Barrier(&[group]) };
+    unsafe { legacy::emit(list, &[group]) };
 }
 
 /// Orders copies into `resources` behind earlier copies into the same bytes
@@ -2114,7 +2116,7 @@ fn transition_runs(textures: &[Texture], enabled: bool) -> std::borrow::Cow<'_, 
 fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Texture]) {
     record_ordered(globals, textures, 0, |groups| {
         // SAFETY: an open list, and the caller holds all texture resources.
-        unsafe { list7.Barrier(groups) };
+        unsafe { legacy::emit(list7, groups) };
     });
 }
 
@@ -2285,7 +2287,7 @@ impl Batch {
         if !self.is_empty() {
             record_ordered(&self.globals, &self.textures, self.prefix, |groups| {
                 // SAFETY: open list, textures held by the originating host list.
-                unsafe { list.Barrier(groups) };
+                unsafe { legacy::emit(list, groups) };
             });
         }
     }

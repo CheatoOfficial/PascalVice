@@ -500,6 +500,35 @@ const LEGACY_TILE_DXIL: &[(usize, &str)] = &[
     (12_540, "2327e32c3b4c18f732164daf305e0bdccce16985ef313505f31c81bcde8b61b5"), // heap-2097152/b8f3f7979d6bbc50 (LarpCity 1.3.1)
 ];
 
+/// Whether container `bytes` declares a wave size of 32 lanes at most (its
+/// PSV0's `MaximumExpectedWaveLaneCount`).
+fn requires_wave32(bytes: &[u8]) -> bool {
+    let word = |at: usize| Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+    let max = || {
+        (0..word(28)? as usize).find_map(|part| {
+            let at = word(32 + 4 * part)? as usize;
+            // The part's name and size, the info's size, then the info.
+            (bytes.get(at..at + 4)? == b"PSV0").then(|| word(at + 12 + 20)).flatten()
+        })
+    };
+    max().is_some_and(|lanes| lanes == 32)
+}
+
+#[test]
+fn a_replacement_for_waves_of_32_is_told_by_its_container() {
+    let container = |lanes: u32| {
+        let mut c = vec![0u8; 36 + 12 + 24];
+        c[28..32].copy_from_slice(&1u32.to_le_bytes());
+        c[32..36].copy_from_slice(&36u32.to_le_bytes());
+        c[36..40].copy_from_slice(b"PSV0");
+        c[36 + 12 + 20..36 + 12 + 24].copy_from_slice(&lanes.to_le_bytes());
+        c
+    };
+    assert!(requires_wave32(&container(32)));
+    assert!(!requires_wave32(&container(u32::MAX)) && !requires_wave32(&container(64)));
+    assert!(!requires_wave32(&container(32)[..60]) && !requires_wave32(&[]));
+}
+
 fn legacy_tile_dxil(bytes: &[u8]) -> bool {
     LEGACY_TILE_DXIL.iter().any(|&(size, digest)| {
         bytes.len() == size && blake3::hash(bytes).to_hex().as_str() == digest
@@ -618,6 +647,11 @@ impl Replacements {
         }
         // rr-raw:end
         if base.uses_promoted_bindings() && !larp_shader::emit::promote_bindings_enabled() {
+            return None;
+        }
+        // Made for waves of 32 lanes, which a card of 64 alone refuses: the
+        // title's own program is translated for it.
+        if larp_shader::emit::host_only_wave64() && requires_wave32(&base.bytes) {
             return None;
         }
         if key == FACE_RIG && !face_rig_supported(

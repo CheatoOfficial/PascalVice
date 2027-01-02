@@ -817,11 +817,11 @@ pub(crate) fn way<'a>(kept: &'a OnceLock<Way>, pso: &ID3D12PipelineState) -> Opt
 static RECENT: std::sync::Mutex<Vec<std::sync::Weak<crate::shadow::Shadow>>> = std::sync::Mutex::new(Vec::new());
 
 /// [`RECENT`] that live, `first` put in front of them; the others.
-fn recent(first: &std::sync::Arc<crate::shadow::Shadow>) -> Vec<(u64, ID3D12Resource)> {
+fn recent(first: Option<&std::sync::Arc<crate::shadow::Shadow>>) -> Vec<(u64, ID3D12Resource)> {
     let mut copies = RECENT.lock().unwrap_or_else(|e| e.into_inner());
     let live: Vec<_> =
-        copies.iter().filter_map(std::sync::Weak::upgrade).filter(|c| c.id() != first.id()).collect();
-    *copies = std::iter::once(first).chain(&live).take(SOURCES).map(std::sync::Arc::downgrade).collect();
+        copies.iter().filter_map(std::sync::Weak::upgrade).filter(|c| first.is_none_or(|f| c.id() != f.id())).collect();
+    *copies = first.into_iter().chain(&live).take(SOURCES).map(std::sync::Arc::downgrade).collect();
     live.iter().map(|c| (c.id(), c.buffer.clone())).collect()
 }
 
@@ -922,16 +922,26 @@ impl Batch {
     /// the recent ones, and with a view heap (its start) the pass that writes
     /// the indices of those among them that are indexed. Replaces the list's
     /// compute root signature and its pipeline. `None` without the passes, or
-    /// without room.
+    /// without room. Without `first` (the draw that opens it has its groups
+    /// from the title) only of the recent copies: `None` if there is none.
     pub(crate) fn open(
         list: &HostList,
-        first: &std::sync::Arc<crate::shadow::Shadow>,
+        first: Option<&std::sync::Arc<crate::shadow::Shadow>>,
         heap: Option<D3D12_GPU_DESCRIPTOR_HANDLE>,
     ) -> Option<Batch> {
+        let mut others = recent(first).into_iter();
+        let (id, buffer) = match first {
+            Some(first) => (first.id(), first.buffer.clone()),
+            None => {
+                let (id, buffer) = others.next()?;
+                list.keep(&buffer);
+                (id, buffer)
+            }
+        };
         // A source there is none of is the first again, which no job names.
-        let mut sources = [(0, gpu_address(&first.buffer)?); SOURCES];
-        sources[0].0 = first.id();
-        for (source, (id, buffer)) in sources[1..].iter_mut().zip(recent(first)) {
+        let mut sources = [(0, gpu_address(&buffer)?); SOURCES];
+        sources[0].0 = id;
+        for (source, (id, buffer)) in sources[1..].iter_mut().zip(others) {
             if let Some(at) = gpu_address(&buffer) {
                 // Read only if a job names it; kept alive for the list.
                 list.keep(&buffer);
@@ -1131,6 +1141,19 @@ pub(crate) fn index_view() -> Option<D3D12_INDEX_BUFFER_VIEW> {
         SizeInBytes: INDEX_BYTES,
         Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_UINT,
     })
+}
+
+/// Whether a mesh draw of `groups` groups, a number the title gave, opens a
+/// batch where none is open (`Live::MeshOpen`): with fewer groups than
+/// `LARP_MESH_OPEN_GROUPS` (33) the pass and its waits cost more than the
+/// indices save.
+pub(crate) fn opens(groups: u32) -> bool {
+    static LEAST: OnceLock<u32> = OnceLock::new();
+    crate::live::on(crate::live::Live::MeshOpen)
+        && groups
+            >= *LEAST.get_or_init(|| {
+                std::env::var("LARP_MESH_OPEN_GROUPS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(33)
+            })
 }
 
 /// A mesh draw of `groups` groups, a number the title gave, was left to the

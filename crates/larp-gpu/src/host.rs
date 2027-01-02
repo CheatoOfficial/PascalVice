@@ -4236,7 +4236,10 @@ fn select_device(usage: HostUse) -> Result<SelectedDevice, DeviceFailure> {
             .filter_map(|adapter| {
                 // SAFETY: a live adapter from the enumeration above.
                 let desc = unsafe { adapter.GetDesc1() }.ok()?;
-                hardware_adapter(&desc).then_some((adapter, desc))
+                let name = String::from_utf16_lossy(&desc.Description);
+                let wanted = std::env::var("LARP_ADAPTER").ok();
+                (hardware_adapter(&desc) && adapter_wanted(name.trim_end_matches('\0'), wanted.as_deref()))
+                    .then_some((adapter, desc))
             })
             .collect::<Vec<_>>()
     };
@@ -4249,7 +4252,7 @@ fn select_device(usage: HostUse) -> Result<SelectedDevice, DeviceFailure> {
     let mut last_error = None;
     let usable = adapters.into_iter().filter_map(|(adapter, desc)| {
         match checked_device(&adapter, desc.VendorId, usage) {
-            Ok((device, integrated)) => Some(((device, adapter, desc), integrated)),
+            Ok(checked) => Some(((checked.device, adapter, desc), checked.fit)),
             Err(error) => {
                 tracing::warn!(vendor = desc.VendorId, device = desc.DeviceId, attempted_luid = %adapter_luid(&desc),
                     ?usage, error = %error.error, "host device: skipping unsupported adapter");
@@ -4258,41 +4261,88 @@ fn select_device(usage: HostUse) -> Result<SelectedDevice, DeviceFailure> {
             }
         }
     });
-    prefer_discrete(usable).ok_or_else(|| {
-        last_error.unwrap_or_else(|| windows::core::Error::new(DXGI_ERROR_UNSUPPORTED, "no D3D12 hardware adapter").into())
-    })
+    let Some((selected, fit)) = best_fit(usable) else {
+        return Err(last_error
+            .unwrap_or_else(|| windows::core::Error::new(DXGI_ERROR_UNSUPPORTED, "no D3D12 hardware adapter").into()));
+    };
+    if fit.legacy_barriers {
+        crate::barriers::legacy::device_lacks_enhanced();
+    }
+    if crate::barriers::legacy::on() {
+        tracing::warn!(device_lacks_enhanced = fit.legacy_barriers, forced = crate::barriers::legacy::forced(),
+            "host device: legacy resource barriers in place of enhanced ones (experimental); async compute is off");
+    }
+    Ok(selected)
 }
 
-/// Keep the first usable integrated GPU only if no discrete one works.
-/// Stop creating devices as soon as a discrete one passes the checks.
-fn prefer_discrete<T>(usable: impl IntoIterator<Item = (T, bool)>) -> Option<T> {
-    let mut uma = None;
-    for (candidate, integrated) in usable {
-        if !integrated {
-            return Some(candidate);
+/// How well an adapter that can run the layer suits it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct AdapterFit {
+    integrated: bool,
+    /// It has no enhanced barriers (`crate::barriers::legacy`).
+    legacy_barriers: bool,
+}
+
+struct CheckedDevice {
+    device: ID3D12Device,
+    fit: AdapterFit,
+}
+
+/// `LARP_ADAPTER`: only adapters whose name holds this text (any case).
+fn adapter_wanted(name: &str, wanted: Option<&str>) -> bool {
+    wanted.map(str::trim).filter(|w| !w.is_empty()).is_none_or(|w| name.to_lowercase().contains(&w.to_lowercase()))
+}
+
+/// A discrete GPU before an integrated one, then one with enhanced barriers
+/// before one without; the first of equals. Stop creating devices as soon as
+/// a discrete one passes every check.
+fn best_fit<T>(usable: impl IntoIterator<Item = (T, AdapterFit)>) -> Option<(T, AdapterFit)> {
+    let mut best: Option<(T, AdapterFit)> = None;
+    for (candidate, fit) in usable {
+        if fit == (AdapterFit { integrated: false, legacy_barriers: false }) {
+            return Some((candidate, fit));
         }
-        uma.get_or_insert(candidate);
+        if best.as_ref().is_none_or(|b| fit < b.1) {
+            best = Some((candidate, fit));
+        }
     }
-    uma
+    best
 }
 
 #[test]
 fn hybrid_adapter_selection_prefers_discrete_and_preserves_dxgi_order() {
-    let amd_igpu = (crate::vendor::AMD, true);
-    let nvidia = (crate::vendor::NVIDIA, false);
-    let radeon = (crate::vendor::AMD, false);
-    assert_eq!(prefer_discrete([amd_igpu, nvidia]), Some(crate::vendor::NVIDIA));
-    assert_eq!(prefer_discrete([radeon, nvidia]), Some(crate::vendor::AMD));
-    assert_eq!(prefer_discrete([nvidia, radeon]), Some(crate::vendor::NVIDIA));
-    assert_eq!(prefer_discrete([amd_igpu]), Some(crate::vendor::AMD));
-    assert_eq!(prefer_discrete::<u32>([]), None);
+    let fit = |integrated, legacy_barriers| AdapterFit { integrated, legacy_barriers };
+    let pick = |usable: &[(u32, AdapterFit)]| best_fit(usable.iter().copied()).map(|(vendor, _)| vendor);
+    let amd_igpu = (crate::vendor::AMD, fit(true, false));
+    let nvidia = (crate::vendor::NVIDIA, fit(false, false));
+    let radeon = (crate::vendor::AMD, fit(false, false));
+    let polaris = (crate::vendor::AMD, fit(false, true));
+    let intel_igpu = (0x8086, fit(true, false));
+    assert_eq!(pick(&[amd_igpu, nvidia]), Some(crate::vendor::NVIDIA));
+    assert_eq!(pick(&[radeon, nvidia]), Some(crate::vendor::AMD));
+    assert_eq!(pick(&[nvidia, radeon]), Some(crate::vendor::NVIDIA));
+    assert_eq!(pick(&[amd_igpu]), Some(crate::vendor::AMD));
+    assert_eq!(pick(&[]), None);
+    // A card without enhanced barriers: behind any other card, before an
+    // integrated GPU.
+    assert_eq!(pick(&[polaris, nvidia]), Some(crate::vendor::NVIDIA));
+    assert_eq!(pick(&[intel_igpu, polaris]), Some(crate::vendor::AMD));
+    assert_eq!(best_fit([polaris]).map(|b| b.1.legacy_barriers), Some(true));
+}
+
+#[test]
+fn an_adapter_is_wanted_by_any_part_of_its_name() {
+    let name = "Radeon RX 580 Series";
+    assert!(adapter_wanted(name, None) && adapter_wanted(name, Some(" ")));
+    assert!(adapter_wanted(name, Some("rx 580")));
+    assert!(!adapter_wanted(name, Some("1080")));
 }
 
 fn checked_device(
     adapter: &IDXGIAdapter1,
     vendor: u32,
     usage: HostUse,
-) -> Result<(ID3D12Device, bool), DeviceFailure> {
+) -> Result<CheckedDevice, DeviceFailure> {
     if crate::vendor::Vendor::from(vendor) == crate::vendor::Vendor::Nvidia {
         // NVIDIA's interposers and profile must be ready before its device.
         static PREPARE: std::sync::Once = std::sync::Once::new();
@@ -4318,12 +4368,18 @@ fn checked_device(
         if sm.HighestShaderModel.0 < D3D_SHADER_MODEL_6_6.0 {
             return Err(windows::core::Error::new(DXGI_ERROR_UNSUPPORTED, "host device requires Shader Model 6.6").into());
         }
-        enhanced_barriers(&device)?;
+        let legacy_barriers = match enhanced_barriers(&device) {
+            Err(e) if e.missing_barriers => {
+                barrier_interfaces(&device)?;
+                true
+            }
+            other => other.map(|()| false)?,
+        };
         let mut arch = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
         let integrated = device
             .CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE1, (&raw mut arch).cast(), size_of_val(&arch) as u32)
             .is_ok() && arch.UMA.as_bool();
-        Ok((device, integrated))
+        Ok(CheckedDevice { device, fit: AdapterFit { integrated, legacy_barriers } })
     }
 }
 
@@ -4357,7 +4413,7 @@ pub(crate) fn amd_test_device() -> windows::core::Result<ID3D12Device> {
                 desc.SharedSystemMemory >> 20,
                 desc.AdapterLuid
             );
-            let (device, integrated) =
+            let CheckedDevice { device, fit: AdapterFit { integrated, .. } } =
                 checked_device(&adapter, desc.VendorId, HostUse::ShaderPreparation).map_err(|e| e.error)?;
             assert_eq!(device.GetAdapterLuid(), desc.AdapterLuid);
             let mut arch = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
@@ -4380,7 +4436,7 @@ pub(crate) fn amd_test_device() -> windows::core::Result<ID3D12Device> {
             )?;
             assert_eq!(integrated, arch.UMA.as_bool());
             eprintln!(
-                "Passed FL 12.0, SM 6.6, enhanced barriers, Device10 and CommandList7 checks; \
+                "Passed FL 12.0, SM 6.6, Device10 and CommandList7 checks; \
                  UMA={integrated}, cache-coherent UMA={}, DXR tier={}.{}, mesh shaders={}",
                 arch.CacheCoherentUMA.as_bool(),
                 rt.RaytracingTier.0 / 10,
@@ -4581,6 +4637,13 @@ fn create(
             .CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, (&raw mut o1).cast(), size_of_val(&o1) as u32)
             .is_ok()
             .then_some(o1.WaveLaneCountMax);
+        crate::vendor::publish_min_wave(wave.map_or(0, |_| o1.WaveLaneCountMin));
+        let mut o0 = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
+        let asked =
+            device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, (&raw mut o0).cast(), size_of_val(&o0) as u32);
+        if asked.is_ok() && o0.ConservativeRasterizationTier == D3D12_CONSERVATIVE_RASTERIZATION_TIER_NOT_SUPPORTED {
+            crate::pipeline::host::device_lacks_conservative_raster();
+        }
         // Selection already excludes software adapters. Keep display labels
         // separate from the raw optional policy input, including a raw zero.
         let (umd, driver_source) = if on_wine() {
@@ -4742,6 +4805,12 @@ fn enhanced_barriers(device: &ID3D12Device) -> Result<(), DeviceFailure> {
         device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS12, (&raw mut options).cast(), size_of_val(&options) as u32)
     };
     check_barrier_support(query.map(|_| options.EnhancedBarriersSupported.as_bool()))?;
+    barrier_interfaces(device)
+}
+
+/// The interfaces the layer creates textures and records lists through, with
+/// enhanced barriers or without (`crate::barriers::legacy`).
+fn barrier_interfaces(device: &ID3D12Device) -> Result<(), DeviceFailure> {
     device.cast::<ID3D12Device10>().map_err(|e| {
         windows::core::Error::new(
             e.code(),
@@ -13946,7 +14015,10 @@ impl Host {
                     )
                     .is_ok()
             };
-            let relaxed = ok && options.RelaxedFormatCastingSupported.as_bool();
+            // (The creation calls that take the formats take a layout too.)
+            let relaxed = ok
+                && options.RelaxedFormatCastingSupported.as_bool()
+                && !crate::barriers::legacy::on();
             let device = self.device.cast::<ID3D12Device10>().ok();
             let device10 = device.is_some();
             (device.filter(|_| relaxed), relaxed, device10)
@@ -25262,9 +25334,9 @@ impl Host {
                     Flags: desc.Flags,
                     ..Default::default()
                 };
-                device.CreateCommittedResource3(
-                    &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_BARRIER_LAYOUT_UNDEFINED,
-                    None, None, None, &mut buffer,
+                crate::barriers::legacy::committed(
+                    &device, &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_BARRIER_LAYOUT_UNDEFINED,
+                    None, None, &mut buffer,
                 )
             } else {
                 self.device.CreateCommittedResource(
@@ -25377,18 +25449,20 @@ impl Host {
         // SAFETY: a plain buffer, with a live heap for a placed allocation.
         let made = unsafe {
             if let Some((heap, offset)) = placement {
-                device.CreatePlacedResource2(heap, offset, &desc, D3D12_BARRIER_LAYOUT_UNDEFINED, None, None, &mut buffer)
+                crate::barriers::legacy::placed(
+                    &device, heap, offset, &desc, D3D12_BARRIER_LAYOUT_UNDEFINED, None, None, &mut buffer,
+                )
             } else {
                 crate::made::at("card buffer", size);
                 MADE[4].fetch_add(1, Ordering::Relaxed);
                 MADE[5].fetch_add(size, Ordering::Relaxed);
                 let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
-                device.CreateCommittedResource3(
+                crate::barriers::legacy::committed(
+                    &device,
                     &heap,
                     D3D12_HEAP_FLAG_NONE,
                     &desc,
                     D3D12_BARRIER_LAYOUT_UNDEFINED,
-                    None,
                     None,
                     None,
                     &mut buffer,
@@ -25417,11 +25491,11 @@ impl Host {
         let mut buffer: Option<ID3D12Resource> = None;
         // SAFETY: a plain reserved buffer; the out pointer is ours.
         let made = unsafe {
-            device.CreateReservedResource2(
+            crate::barriers::legacy::reserved(
+                &device,
                 &desc,
                 D3D12_BARRIER_LAYOUT_UNDEFINED,
                 None,
-                None::<&ID3D12ProtectedResourceSession>,
                 None,
                 &mut buffer,
             )

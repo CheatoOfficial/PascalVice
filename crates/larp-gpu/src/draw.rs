@@ -7759,8 +7759,13 @@ impl State {
         let open = self.corner.as_mut().filter(|b| b.takes(heap));
         let mut at = open.and_then(|b| b.place(groups, way.vertices, finds));
         if at.is_none() {
-            // (the number of a draw the title gave itself needs no pass)
-            let Groups::Record(args, _) = groups else { return false };
+            // A draw the title gave the groups of itself needs no pass: it
+            // opens a batch only for its indices, and if it has many groups.
+            let args = match groups {
+                Groups::Record(args, _) => Some(args),
+                Groups::Count(n) if finds.is_some() && crate::meshemu::opens(n) => None,
+                Groups::Count(_) => return false,
+            };
             self.corner = None;
             let Some(mut b) = Batch::open(list, args, heap) else { return false };
             // The passes set their own compute root signature and pipeline:
@@ -7797,6 +7802,11 @@ impl State {
             self.input_index = None;
         }
         list.note_gpu_work();
+        crate::cardzones::mesh_path(list, match (indexed, direct) {
+            (true, false) => crate::cardzones::MeshPath::IndexedRecord,
+            (true, true) => crate::cardzones::MeshPath::IndexedCount,
+            (false, _) => crate::cardzones::MeshPath::Corners,
+        });
         // SAFETY: an open list with everything set; the scratch buffer is the
         // list's, the signature cached.
         unsafe { list.list.ExecuteIndirect(&signature, 1, &b.scratch, at, None, 0) };
@@ -7836,14 +7846,23 @@ impl State {
     /// ([`State::mesh_draw`]), if its triangles can come from the index buffer:
     /// without it the patch draws it as well.
     fn mesh_direct(&mut self, list: &HostList, x: u32) -> bool {
+        use crate::cardzones::{MeshPath, mesh_path};
         let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else { return false };
         let (p, _) = self.quad_pipeline(p);
-        let Some(way) = crate::meshemu::way(&p.corner, &p.pso).filter(|w| w.recipe().is_some()) else { return false };
-        let ran = self.corner.is_some()
+        let Some(way) = crate::meshemu::way(&p.corner, &p.pso) else {
+            mesh_path(list, MeshPath::PatchSteps);
+            return false;
+        };
+        if way.recipe().is_none() {
+            mesh_path(list, MeshPath::PatchNoRecipe);
+            return false;
+        }
+        let ran = (self.corner.is_some() || crate::meshemu::opens(x))
             && self.host_pipeline == p.pso.as_raw() as usize
             && self.mesh_draw(list, p, way, crate::meshemu::Groups::Count(x));
         if !ran {
             crate::meshemu::left(x);
+            mesh_path(list, MeshPath::PatchCorners);
         }
         ran
     }
@@ -17722,6 +17741,9 @@ impl State {
                 self.sent.forget(true, param);
             }
         } else {
+            if exec_kind == MESH {
+                crate::cardzones::mesh_path(list, crate::cardzones::MeshPath::PatchRecord);
+            }
             let count = match &raw_gate {
                 Some(Ok(gate)) => Some(gate.count()),
                 _ => counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at))),

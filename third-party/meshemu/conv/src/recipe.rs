@@ -191,8 +191,58 @@ fn cases(half: &Program, zero: Option<u32>, seeds: u32) -> Option<(Vec<Rules>, V
     Some((memories, out))
 }
 
+/// `half` with its high products as the one operation (`UMul`, `IMul`). For AMD cards the layer writes them as 64-bit
+/// multiplies (its `LARP_PLAIN_INTS`), which check.rs does not read, and no such program had a recipe. Only the text that is
+/// looked at changes, not the shader. Unchanged if a 64-bit number is used in any other way.
+fn high_products(half: &str) -> String {
+    let made: HashMap<&str, &str> =
+        half.lines().filter_map(|l| l.split(';').next().unwrap_or("").trim().split_once(" = ")).collect();
+    // A factor: the 32-bit value that is widened (and whether with its sign), or a number.
+    let factor = |x: &str| -> Option<(String, Option<bool>)> {
+        if !x.starts_with('%') {
+            return x.parse::<u32>().ok().map(|n| ((n as i32).to_string(), None));
+        }
+        let (how, rest) = made.get(x)?.split_once(" i32 ")?;
+        let signed = match how { "zext" => false, "sext" => true, _ => return None };
+        Some((rest.strip_suffix(" to i64")?.to_string(), Some(signed)))
+    };
+    let product = |text: &str| -> Option<(u32, String, String)> {
+        let high = text.strip_prefix("trunc i64 ")?.strip_suffix(" to i32")?;
+        let whole = made.get(high)?.strip_prefix("lshr i64 ")?.strip_suffix(", 32")?;
+        let (x, y) = made.get(whole)?.strip_prefix("mul i64 ")?.split_once(", ")?;
+        let ((x, a), (y, b)) = (factor(x)?, factor(y)?);
+        // A number says nothing of a sign, and as a signed one it would have to be read otherwise: left alone.
+        match (a, b) {
+            (Some(true), Some(true)) => Some((41, x, y)),
+            (Some(false) | None, Some(false) | None) => Some((42, x, y)),
+            _ => None,
+        }
+    };
+    let mut out = String::with_capacity(half.len());
+    for l in half.lines() {
+        let line = l.split(';').next().unwrap_or("").trim();
+        if let Some((name, text)) = line.split_once(" = ") {
+            if let Some((op, x, y)) = product(text) {
+                out += &format!(
+                    "  {name}.hi = call %dx.types.twoi32 @dx.op.binaryWithTwoOuts.i32(i32 {op}, i32 {x}, i32 {y})\n  \
+                     {name} = extractvalue %dx.types.twoi32 {name}.hi, 0\n"
+                );
+                continue;
+            }
+            // The steps on the way; one that is used otherwise is then missing, which the check refuses.
+            if ["mul i64 ", "lshr i64 "].iter().any(|o| text.starts_with(o)) || text.ends_with(" to i64") {
+                continue;
+            }
+        }
+        out += l;
+        out.push('\n');
+    }
+    if out.contains("i64 ") { half.to_string() } else { out }
+}
+
 /// The recipe of the program whose index half is `half` (ir::CornerMeta::half), None if none does what it does.
 pub fn find(half: &str, seeds: u32) -> R<Option<Recipe>> {
+    let half = &high_products(half);
     let Ok(hints) = Hints::read(half) else { return Ok(None) };
     let program = Program::read(half)?;
     let Some((memories, mut cases)) = cases(&program, hints.zero, seeds) else { return Ok(None) };
@@ -310,5 +360,24 @@ impl Hints {
         let views = self.views.iter().filter(|t| **t < 15).flat_map(|&t| self.dwords.iter().map(move |&shifts| Place::View { t, shifts }));
         let tables = self.adds.iter().flat_map(|&at| self.dwords.iter().map(move |&list| Place::Table { at, list }));
         views.chain(tables).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::high_products;
+
+    #[test]
+    fn a_wide_multiply_is_read_as_the_high_product() {
+        let wide = "  %a.1 = zext i32 %x to i64\n  %a.2 = zext i32 %y to i64\n  %a.3 = mul i64 %a.1, %a.2\n  \
+                    %a.4 = lshr i64 %a.3, 32\n  %a.5 = trunc i64 %a.4 to i32\n  %a.6 = add i32 %a.5, 1\n";
+        let one = "  %a.5.hi = call %dx.types.twoi32 @dx.op.binaryWithTwoOuts.i32(i32 42, i32 %x, i32 %y)\n  \
+                   %a.5 = extractvalue %dx.types.twoi32 %a.5.hi, 0\n  %a.6 = add i32 %a.5, 1\n";
+        assert_eq!(high_products(wide), one);
+        // The low half, or a mixed sign, is not that operation.
+        let low = wide.replace("trunc i64 %a.4", "trunc i64 %a.3");
+        assert_eq!(high_products(&low), low);
+        let mixed = wide.replacen("zext", "sext", 1);
+        assert_eq!(high_products(&mixed), mixed);
     }
 }

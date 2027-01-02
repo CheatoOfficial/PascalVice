@@ -91,6 +91,7 @@ pub(super) fn translator_facts() -> TranslatorFacts {
 pub struct EffectiveSettings {
     pub diagnostics: bool,
     pub max_wave: u32,
+    pub only_wave64: bool,
     pub wave32: bool,
     pub amd: bool,
     pub rdna2: bool,
@@ -135,6 +136,7 @@ pub fn effective_settings() -> EffectiveSettings {
         let s = EffectiveSettings {
             diagnostics: cfg!(feature = "diagnostics"),
             max_wave,
+            only_wave64: lower::host_only_wave64(),
             wave32: max_wave == 32,
             amd: host_is_amd(),
             rdna2: host_is_rdna2(),
@@ -187,6 +189,7 @@ impl EffectiveSettings {
         let Self {
             diagnostics,
             max_wave,
+            only_wave64,
             wave32,
             amd,
             rdna2,
@@ -279,6 +282,10 @@ impl EffectiveSettings {
         // unchanged programs survive. Unknown AMD devices remain distinct.
         if *rdna3 != (*amd && !*rdna2 && !*rx9000) {
             out.extend(b"rdna3-override");
+        }
+        // Said only where it is so: every other host keeps its keys.
+        if *only_wave64 {
+            out.extend(b"only-wave64");
         }
         out
     }

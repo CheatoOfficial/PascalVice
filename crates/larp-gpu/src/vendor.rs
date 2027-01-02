@@ -422,6 +422,11 @@ pub(crate) fn vram_model_uncompacted_pool(arch: &str, observed_vendor: Option<u3
     arch.starts_with("rdna") || observed_vendor == Some(AMD)
 }
 
+/// The narrowest waves the device runs, for the translator (0: not known).
+pub(crate) fn publish_min_wave(lanes: u32) {
+    emit::set_host_min_wave(lanes);
+}
+
 fn publish_translator_facts(policy: &HostPolicy, wave: Option<u32>, null_slot: Option<u32>) {
     emit::set_host_nvidia(policy.vendor == Vendor::Nvidia);
     emit::set_host_amd(policy.vendor == Vendor::Amd);
@@ -1534,6 +1539,7 @@ mod tests {
                 "resolve_host_float_bits(bits, HOST_NVIDIA.load(std::sync::atomic::Ordering::Relaxed))",
             ),
             ("shader/emit/lower.rs", "pub fn set_host_max_wave(lanes: u32) {"),
+            ("shader/emit/lower.rs", "pub fn set_host_min_wave(lanes: u32) {"),
             (
                 "shader/emit/lower.rs",
                 "let (is_buffer, cbv) = heap_load_kind(&mut self.s, self.cur, stride, host_is_amd());",
@@ -1545,7 +1551,7 @@ mod tests {
             ),
             (
                 "shader/emit/mod.rs",
-                "host_float_bits, host_max_wave, host_uses_wave32, set_host_max_wave, host_nvidia,",
+                "host_float_bits, host_max_wave, host_uses_wave32, host_only_wave64, set_host_max_wave, set_host_min_wave, host_nvidia,",
             ),
             (
                 "shader/emit/mod.rs",

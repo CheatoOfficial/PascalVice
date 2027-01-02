@@ -27,6 +27,39 @@ pub(crate) mod compiler_guard;
 #[path = "ahead.rs"]
 pub(crate) mod ahead;
 
+/// The host device has no conservative rasterization (GCN 1-4), which the
+/// title's device has (`crate::device` `OPTIONS`): it refuses a pipeline that
+/// asks for it.
+static NO_CONSERVATIVE_RASTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Said once, before the first pipeline.
+pub(crate) fn device_lacks_conservative_raster() {
+    NO_CONSERVATIVE_RASTER.store(true, std::sync::atomic::Ordering::Relaxed);
+    tracing::info!("host device: no conservative rasterization; pipelines that ask for it rasterize as others do");
+}
+
+/// `desc` as the host can take it: without conservative rasterization the
+/// pixels a triangle only touches are left out, where the draw was refused.
+fn host_rasterizer(mut desc: D3D12_RASTERIZER_DESC, lacking: bool) -> D3D12_RASTERIZER_DESC {
+    if lacking {
+        desc.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF;
+    }
+    desc
+}
+
+#[test]
+fn conservative_rasterization_is_dropped_only_where_the_host_has_none() {
+    let asked = D3D12_RASTERIZER_DESC {
+        CullMode: D3D12_CULL_MODE_FRONT,
+        ConservativeRaster: D3D12_CONSERVATIVE_RASTERIZATION_MODE_ON,
+        ..Default::default()
+    };
+    assert_eq!(host_rasterizer(asked, false).ConservativeRaster, D3D12_CONSERVATIVE_RASTERIZATION_MODE_ON);
+    let taken = host_rasterizer(asked, true);
+    assert_eq!(taken.ConservativeRaster, D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF);
+    assert_eq!(taken.CullMode, D3D12_CULL_MODE_FRONT);
+}
+
 /// A stream's graphics state, owned (the title's stream lives only for the
 /// creation call). Subobjects the stream leaves out keep D3D12's defaults.
 pub(crate) struct GraphicsState {
@@ -212,7 +245,12 @@ impl GraphicsState {
             match kind {
                 8 => self.blend = data.cast::<D3D12_BLEND_DESC>().read_unaligned(),
                 9 => self.sample_mask = data.cast::<u32>().read_unaligned(),
-                10 => self.rasterizer = data.cast::<D3D12_RASTERIZER_DESC>().read_unaligned(),
+                10 => {
+                    self.rasterizer = host_rasterizer(
+                        data.cast::<D3D12_RASTERIZER_DESC>().read_unaligned(),
+                        NO_CONSERVATIVE_RASTER.load(std::sync::atomic::Ordering::Relaxed),
+                    );
+                }
                 11 => {
                     self.depth = data.cast::<D3D12_DEPTH_STENCIL_DESC>().read_unaligned();
                     self.depth_bounds = false;

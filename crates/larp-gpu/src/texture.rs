@@ -336,7 +336,7 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
             Anonymous: D3D12_BARRIER_GROUP_0 { pTextureBarriers: &barrier },
         };
         // SAFETY: an open list, with both group and barrier live for the call.
-        unsafe { list.list7.Barrier(&[group]) };
+        unsafe { crate::barriers::legacy::emit(&list.list7, &[group]) };
     };
     let through = match plan.as_ref() {
         AliasPlan::Direct => {

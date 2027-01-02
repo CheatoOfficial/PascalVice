@@ -2749,7 +2749,8 @@ fn host_texture(
                     // SAFETY: as the committed creation below, in a live heap at
                     // an offset of its layout's.
                     unsafe {
-                        device.CreatePlacedResource2(
+                        crate::barriers::legacy::placed(
+                            device,
                             pool_heap,
                             *offset,
                             &desc1,
@@ -2767,11 +2768,11 @@ fn host_texture(
                     // in 64 KiB tiles; its tiles are mapped before any list
                     // that uses it runs (`crate::poolheap::map`).
                     unsafe {
-                        device.CreateReservedResource2(
+                        crate::barriers::legacy::reserved(
+                            device,
                             &reserved,
                             D3D12_BARRIER_LAYOUT(state as i32),
                             clear_value.as_ref().map(|v| std::ptr::from_ref(v).cast()),
-                            None::<&ID3D12ProtectedResourceSession>,
                             (!formats.is_empty()).then_some(formats.as_slice()),
                             &mut texture,
                         )
@@ -2807,13 +2808,13 @@ fn host_texture(
         // same (format, then color or depth and stencil), the formats as
         // many as given; the out pointer is ours.
         let made = unsafe {
-            device.CreateCommittedResource3(
+            crate::barriers::legacy::committed(
+                device,
                 &heap,
                 heap_flags.get(),
                 &desc1,
                 D3D12_BARRIER_LAYOUT(state as i32),
                 clear_value.as_ref().map(|v| std::ptr::from_ref(v).cast()),
-                None::<&ID3D12ProtectedResourceSession>,
                 (!formats.is_empty()).then_some(formats.as_slice()),
                 &mut texture,
             )

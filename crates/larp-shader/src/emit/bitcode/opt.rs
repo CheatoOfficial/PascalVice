@@ -15863,6 +15863,10 @@ mod tests {
         if let Ok(wave) = std::env::var("LARP_AUDIT_MAX_WAVE") {
             crate::emit::set_host_max_wave(wave.parse().expect("valid adapter wave size"));
         }
+        if let Ok(wave) = std::env::var("LARP_AUDIT_MIN_WAVE") {
+            crate::emit::set_host_min_wave(wave.parse().expect("valid adapter wave size"));
+            crate::emit::set_host_amd(true);
+        }
         let val_path = crate::emit::validator::Validator::default_path();
         let mut validator =
             crate::emit::validator::Validator::load(val_path.as_deref()).expect("load dxil.dll");

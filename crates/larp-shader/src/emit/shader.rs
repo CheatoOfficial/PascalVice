@@ -416,6 +416,8 @@ pub(crate) struct Shader {
     pub threads: Option<[u32; 3]>,
     /// The wave size a compute shader requires (`WaveSize`).
     pub wave_size: Option<u32>,
+    /// Written for waves of 32, it runs two of them in each host wave ([`Self::split_waves`]).
+    split: bool,
     /// Thread-group shared memory, in dwords.
     pub lds_dwords: u32,
     lds: Option<V>,
@@ -433,6 +435,14 @@ impl Shader {
             }
             _ => false,
         }
+    }
+
+    /// The wave size the program asks the host for ([`super::lower::declared_wave`]).
+    fn declared_wave(&self) -> Option<u32> {
+        if self.split {
+            return None;
+        }
+        super::lower::declared_wave(self.wave_size, self.threads, super::lower::host_only_wave64())
     }
 
     /// The thread group the DXIL declares: the console's, except that a
@@ -511,11 +521,27 @@ impl Shader {
             coherent_views: false,
             threads: None,
             wave_size: None,
+            split: false,
             lds_dwords: 0,
             lds: None,
             main,
             entry,
         }
+    }
+
+    /// On a host of 64-lane waves alone (`only_wave64`), a compute shader written for waves of
+    /// 32 whose group is more than one of them: each host wave is made to hold two
+    /// ([`super::bitcode`]'s split waves). Its threads are numbered as before, by the half's
+    /// first thread and the lane in the half. Any other shader is left as it is.
+    pub fn split_waves(&mut self, only_wave64: bool) -> Result<(), &'static str> {
+        let several = self.threads.is_some_and(|t| t.iter().product::<u32>() > 32);
+        if !only_wave64 || !several || self.wave_size != Some(32) || self.mesh.is_some() {
+            return Ok(());
+        }
+        self.m.split_waves()?;
+        self.flags |= flags::WAVE_OPS;
+        self.split = true;
+        Ok(())
     }
 
     /// A compute shader written for waves of 64 lanes, rewritten for host waves of 32 whose
@@ -1516,7 +1542,7 @@ impl Shader {
                 }
             }
         }
-        if let Some(n) = self.wave_size {
+        if let Some(n) = self.declared_wave() {
             props.push(i32c(&mut self, 11));
             let n = Some(i32c(&mut self, n));
             props.push(self.m.md_node(vec![n]));
@@ -1625,7 +1651,7 @@ impl Shader {
             geometry: self.geometry.map(|g| g.max_vertices),
             bindings: &bindings,
             threads: self.host_threads().unwrap_or_default(),
-            wave_size: self.wave_size,
+            wave_size: self.declared_wave(),
             deps: view_id_deps.as_deref(),
         });
         let hash = [0u8; 20];

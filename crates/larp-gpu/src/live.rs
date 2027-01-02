@@ -131,6 +131,11 @@ pub enum Live {
     /// where the scene's own motion tells what is there (`crate::mvfg`).
     /// Nothing without `Between`.
     Letters,
+    /// A mesh draw whose groups the title gives itself opens a batch of indexed
+    /// draws where none is open and it has many groups, in place of being left to
+    /// the patch, corner by corner (`crate::meshemu`). Starts off: not yet
+    /// measured.
+    MeshOpen,
     /// Frame generation, where it was asked for: not a way of doing
     /// something, but what a test compares it with.
     Generation,
@@ -142,7 +147,7 @@ pub enum Live {
 
 /// Each switch, its name in the file, its variable, and how it starts
 /// without one.
-const ALL: [(Live, &str, &str, bool); 35] = [
+const ALL: [(Live, &str, &str, bool); 36] = [
     (Live::MipUpdates, "mip_updates", "LARP_SMOOTH_MIP_UPDATES", true),
     (Live::TextureCopies, "texture_copies", "LARP_SMOOTH_TEXTURE_COPIES", true),
     (Live::Waits, "waits", "LARP_SMOOTH_WAITS", true),
@@ -176,6 +181,7 @@ const ALL: [(Live, &str, &str, bool); 35] = [
     (Live::Locks, "locks", "LARP_SMOOTH_LOCKS", true),
     (Live::WaterCalm, "water_calm", "LARP_LIVE_WATER_CALM", false),
     (Live::Letters, "letters", "LARP_LIVE_LETTERS", true),
+    (Live::MeshOpen, "mesh_open", "LARP_LIVE_MESH_OPEN", false),
     (Live::Generation, "generation", "LARP_LIVE_GENERATION", true),
     (Live::MeshIndexed, "mesh_indexed", "LARP_LIVE_MESH_INDEXED", true),
 ];

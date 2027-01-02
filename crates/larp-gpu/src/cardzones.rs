@@ -197,6 +197,91 @@ struct Stamps {
 struct Mark {
     scope: Option<&'static str>,
     name: Cow<'static, str>,
+    /// How its mesh draws are drawn ([`mesh_path`]).
+    path: Option<MeshPath>,
+}
+
+/// The ways a mesh draw takes on a card without mesh shaders
+/// (`crate::meshemu`), for the report's split of their time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub(crate) enum MeshPath {
+    /// Our batch, from the index buffer, the groups a record's.
+    IndexedRecord,
+    /// Our batch, from the index buffer, the groups the title's own number.
+    IndexedCount,
+    /// Our batch, corner by corner.
+    Corners,
+    /// Left to the patch, which draws it corner by corner, though its program
+    /// has a recipe: no batch was open.
+    PatchCorners,
+    /// The same, its program without a recipe.
+    PatchNoRecipe,
+    /// Left to the patch with no corner form: a compute pass, a wait and a draw,
+    /// or nothing while there is no conversion.
+    PatchSteps,
+    /// An indirect one left to the patch.
+    PatchRecord,
+}
+
+/// Names of [`MeshPath`]s in the report; the last, stretches of mesh
+/// pipelines with no draw told.
+const PATHS: [&str; 8] = [
+    "indexed, from a record",
+    "indexed, the title's own count",
+    "corner by corner in a batch",
+    "corner by corner by the patch, no batch open",
+    "corner by corner by the patch, no recipe",
+    "the patch's compute pass first, or empty",
+    "indirect, left to the patch",
+    "not told",
+];
+
+/// Per path: the time of its stretches, without and with a pixel program, and
+/// the draws recorded.
+static PATH_SUMS: Mutex<[[Sum; 2]; PATHS.len()]> =
+    Mutex::new([const { [const { Sum { stretches: 0, ticks: 0, longest: 0 } }; 2] }; PATHS.len()]);
+static PATH_DRAWS: [AtomicU64; PATHS.len()] = [const { AtomicU64::new(0) }; PATHS.len()];
+
+/// Right before a mesh draw is recorded into `list` with its pipeline bound:
+/// the way it takes. The pipeline's mark gets it, so this is a timestamp more
+/// only where the draws of one mark take another way.
+#[inline(always)]
+pub(crate) fn mesh_path(list: &HostList, path: MeshPath) {
+    if times() {
+        mesh_path_told(list, path);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn mesh_path_told(list: &HostList, path: MeshPath) {
+    PATH_DRAWS[path as usize].fetch_add(1, Ordering::Relaxed);
+    let (scope, name) = {
+        let mut m = list.zones.marks();
+        if !m.on {
+            return;
+        }
+        // (With the list full, its last mark holds what comes after too.)
+        let full = m.marks.len() == limit(true);
+        let Some(last) = m.marks.last_mut().filter(|last| last.name.starts_with(DRAWS)) else {
+            return;
+        };
+        match last.path {
+            None => {
+                last.path = Some(path);
+                return;
+            }
+            Some(told) if told == path || full => return,
+            Some(_) => (last.scope, last.name.clone()),
+        }
+    };
+    let key = list.zones.key.load(Ordering::Relaxed);
+    list.flush_pending_barriers();
+    marked(&list.list, &list.zones, key, scope, name, true);
+    if let Some(last) = list.zones.marks().marks.last_mut() {
+        last.path = Some(path);
+    }
 }
 
 #[derive(Default)]
@@ -333,7 +418,7 @@ fn marked(
         // SAFETY: an open list and its own heap.
         unsafe { list.EndQuery(&stamps.heap, D3D12_QUERY_TYPE_TIMESTAMP, at) };
     }
-    m.marks.push(Mark { scope, name });
+    m.marks.push(Mark { scope, name, path: None });
 }
 
 /// At the close of `list`, behind everything recorded into it: the last
@@ -833,8 +918,16 @@ static SUMS: [Mutex<Option<std::collections::HashMap<String, Sum>>>; 2] = [const
 fn sum(queue: usize, marks: &[Mark], t: &[u64]) {
     let mut sums = SUMS[queue].lock().unwrap_or_else(|e| e.into_inner());
     let sums = sums.get_or_insert_with(Default::default);
+    let mut paths = PATH_SUMS.lock().unwrap_or_else(|e| e.into_inner());
     for (k, mark) in marks.iter().enumerate() {
         let ticks = t[k + 1].saturating_sub(t[k]);
+        if queue == crate::queues::GRAPHICS
+            && let Some(programs) = mark.name.strip_prefix(DRAWS)
+            && (mark.path.is_some() || runs_in(programs, "mesh"))
+        {
+            let path = mark.path.map_or(PATHS.len() - 1, |p| p as usize);
+            paths[path][usize::from(runs_in(programs, "pixel"))].add(ticks);
+        }
         let s = match sums.get_mut(mark.name.as_ref()) {
             Some(s) => s,
             None => sums.entry(mark.name.as_ref().to_owned()).or_default(),
@@ -1087,6 +1180,32 @@ pub(crate) fn report() {
         kinds[4],
         kinds[5]
     );
+    // The mesh draws' time by the way they take on a card without mesh shaders.
+    if let Some(hz) = crate::host::host().and_then(|h| h.queue_clock(crate::queues::GRAPHICS)).map(|(_, hz)| hz).filter(|&hz| hz != 0) {
+        let sums = std::mem::take(&mut *PATH_SUMS.lock().unwrap_or_else(|e| e.into_inner()));
+        let ms = |s: &Sum| s.ticks as f64 * 1e3 / hz as f64 / frames;
+        let parts: Vec<String> = PATHS
+            .iter()
+            .zip(&sums)
+            .zip(&PATH_DRAWS)
+            .map(|((name, [depth, colour]), draws)| {
+                format!(
+                    "{name} {:.3} ({:.1} draws, {:.1} stretches, {:.3} without a pixel program)",
+                    ms(depth) + ms(colour),
+                    draws.swap(0, Ordering::Relaxed) as f64 / frames,
+                    (depth.stretches + colour.stretches) as f64 / frames,
+                    ms(depth),
+                )
+            })
+            .collect();
+        let passes = all.iter().filter(|(.., name)| name.starts_with("layer: mesh records")).fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+        tracing::info!(
+            "the mesh draws' time by path (LARP_CARD_TIMES), ms a frame: {}; the batches' passes {:.3} ({:.1})",
+            parts.join("; "),
+            passes.0,
+            passes.1
+        );
+    }
     let heaviest: Vec<String> =
         all.iter().take(shown).map(|(ms, n, longest, name)| format!("{name} {ms:.3} ({n:.1}, {longest:.3})")).collect();
     let mut last_stage: Vec<(String, f64)> = last_stage.into_iter().collect();

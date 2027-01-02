@@ -327,7 +327,7 @@ fn drain(list: &ID3D12GraphicsCommandList7) {
     };
     // SAFETY: the list is open (above); the barrier the group points at is
     // there for good.
-    unsafe { list.Barrier(&[group]) };
+    unsafe { crate::barriers::legacy::emit(list, &[group]) };
 }
 
 fn tenfold(n: u64) -> bool {
