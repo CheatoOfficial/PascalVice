@@ -302,7 +302,9 @@ fn run(job: Job) {
         // SAFETY: our event, closed only once `in_flight` reaches zero.
         unsafe { SetEvent(shared.event as HANDLE) };
     }
-    shared.in_flight.fetch_sub(1, Ordering::AcqRel);
+    if shared.in_flight.fetch_sub(1, Ordering::AcqRel) == 1 {
+        super::dsp::wake_none(&shared.in_flight);
+    }
 }
 
 fn execute(shared: &Shared, stream: usize, command: Command, before: ApuResult) -> ApuResult {

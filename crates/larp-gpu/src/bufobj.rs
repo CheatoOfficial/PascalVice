@@ -235,15 +235,26 @@ impl Object {
         crate::descriptor::stage::changed(self.start as u64, (self.start + self.len) as u64);
         #[cfg(feature = "diagnostics")]
         {
-            static SAID: std::sync::Mutex<Vec<(u8, [u64; crate::writers::DEPTH])>> = std::sync::Mutex::new(Vec::new());
-            let first = {
+            static SAID_FULL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            let first = if SAID_FULL.load(std::sync::atomic::Ordering::Relaxed) {
+                false
+            } else {
+                static SAID: std::sync::Mutex<Vec<(u8, [u64; crate::writers::DEPTH])>> = std::sync::Mutex::new(Vec::new());
                 let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
-                let key = (why as u8, self.chain);
-                let first = !said.contains(&key);
-                if first {
-                    said.push(key);
+                if said.len() >= 16 {
+                    SAID_FULL.store(true, std::sync::atomic::Ordering::Relaxed);
+                    false
+                } else {
+                    let key = (why as u8, self.chain);
+                    let first = !said.contains(&key);
+                    if first {
+                        said.push(key);
+                        if said.len() >= 16 {
+                            SAID_FULL.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                    first
                 }
-                first
             };
             if first {
                 tracing::warn!(
@@ -907,14 +918,25 @@ pub(crate) mod check {
     /// per creation chain.
     fn changed(object: &Object) {
         add(CHANGED, 1);
-        static SAID: Mutex<Vec<[u64; crate::writers::DEPTH]>> = Mutex::new(Vec::new());
-        let first = {
+        static SAID_FULL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let first = if SAID_FULL.load(std::sync::atomic::Ordering::Relaxed) {
+            false
+        } else {
+            static SAID: Mutex<Vec<[u64; crate::writers::DEPTH]>> = Mutex::new(Vec::new());
             let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
-            let first = !said.contains(&object.chain);
-            if first {
-                said.push(object.chain);
+            if said.len() >= 16 {
+                SAID_FULL.store(true, std::sync::atomic::Ordering::Relaxed);
+                false
+            } else {
+                let first = !said.contains(&object.chain);
+                if first {
+                    said.push(object.chain);
+                    if said.len() >= 16 {
+                        SAID_FULL.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+                first
             }
-            first
         };
         // Taken again: what it holds now is the next judge.
         now(object);

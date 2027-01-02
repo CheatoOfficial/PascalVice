@@ -622,6 +622,13 @@ fn storage_default_on(value: Option<&str>) -> bool {
     !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
 }
 
+fn resolve_zlib_reclaim(value: Option<&str>, total_ram_gib: Option<u64>) -> bool {
+    match value.map(str::trim).filter(|v| !v.is_empty()) {
+        None => total_ram_gib.is_some_and(|gb| gb <= 20),
+        Some(_) => storage_opt_in(value),
+    }
+}
+
 impl Scheduling {
     fn ram_pressure_handler(&self) -> Option<fn(bool)> {
         self.zlib_reclaim.then_some(|low| {
@@ -632,6 +639,10 @@ impl Scheduling {
     }
 
     fn from_env(get: impl Fn(&str) -> Option<String>) -> Self {
+        Self::from_env_with_ram(get, None)
+    }
+
+    fn from_env_with_ram(get: impl Fn(&str) -> Option<String>, total_ram_gib: Option<u64>) -> Self {
         Self {
             // Explicit worker priority and the audio priority opt-out win.
             shield: storage_default_on(get("LARP_DSTORAGE_SHIELD").as_deref())
@@ -640,14 +651,19 @@ impl Scheduling {
             barrier_prio: storage_default_on(get("LARP_DSTORAGE_BARRIER_PRIO").as_deref()),
             land_protect: storage_default_on(get("LARP_DSTORAGE_LAND_PROTECT").as_deref()),
             topology_v2: storage_opt_in(get("LARP_DSTORAGE_TOPOLOGY_V2").as_deref()),
-            zlib_reclaim: storage_opt_in(get("LARP_DSTORAGE_ZLIB_RECLAIM").as_deref()),
+            zlib_reclaim: resolve_zlib_reclaim(
+                get("LARP_DSTORAGE_ZLIB_RECLAIM").as_deref(),
+                total_ram_gib,
+            ),
         }
     }
 }
 
 fn scheduling() -> &'static Scheduling {
     static POLICY: OnceLock<Scheduling> = OnceLock::new();
-    POLICY.get_or_init(|| Scheduling::from_env(|key| std::env::var(key).ok()))
+    POLICY.get_or_init(|| {
+        Scheduling::from_env_with_ram(|key| std::env::var(key).ok(), total_ram_gib())
+    })
 }
 
 struct Lanes {
@@ -920,6 +936,7 @@ fn scheduler() -> Option<&'static Scheduler> {
             barrier_prio = policy.barrier_prio,
             land_protect = policy.land_protect,
             shield = policy.shield,
+            zlib_reclaim = policy.zlib_reclaim,
             "dstorage: workers"
         );
         #[cfg(feature = "diagnostics")]
@@ -3270,6 +3287,47 @@ mod queue_tests {
         }
         for value in ["1", " on ", "TRUE", "Yes"] {
             assert!(storage_opt_in(Some(value)));
+        }
+    }
+
+    #[test]
+    fn zlib_reclaim_defaults_on_at_most_20_gib_and_honors_explicit_overrides() {
+        assert!(!Scheduling::from_env(|_| None).zlib_reclaim);
+        for (ram_gib, expected) in [
+            (Some(15), true),
+            (Some(16), true),
+            (Some(20), true),
+            (Some(21), false),
+            (Some(24), false),
+            (Some(32), false),
+            (None, false),
+        ] {
+            let unset = Scheduling::from_env_with_ram(|_| None, ram_gib);
+            assert_eq!(unset.zlib_reclaim, expected, "ram_gib={ram_gib:?} unset");
+            for empty in ["", "   "] {
+                let blank = Scheduling::from_env_with_ram(
+                    |key| (key == "LARP_DSTORAGE_ZLIB_RECLAIM").then(|| empty.to_owned()),
+                    ram_gib,
+                );
+                assert_eq!(
+                    blank.zlib_reclaim, expected,
+                    "ram_gib={ram_gib:?} empty={empty:?}"
+                );
+            }
+            for off in ["0", "off", "false", "no", " OFF ", "invalid"] {
+                let forced_off = Scheduling::from_env_with_ram(
+                    |key| (key == "LARP_DSTORAGE_ZLIB_RECLAIM").then(|| off.to_owned()),
+                    ram_gib,
+                );
+                assert!(!forced_off.zlib_reclaim, "ram_gib={ram_gib:?} off={off:?}");
+            }
+            for on in ["1", "on", "true", "yes", " ON "] {
+                let forced_on = Scheduling::from_env_with_ram(
+                    |key| (key == "LARP_DSTORAGE_ZLIB_RECLAIM").then(|| on.to_owned()),
+                    ram_gib,
+                );
+                assert!(forced_on.zlib_reclaim, "ram_gib={ram_gib:?} on={on:?}");
+            }
         }
     }
 

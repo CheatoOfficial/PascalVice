@@ -2933,10 +2933,21 @@ fn drop_unbuilt() -> bool {
 
 /// A dispatch of the program `hash` dropped by [`drop_unbuilt`]'s rule: said once per program.
 fn dropped_unbuilt(hash: &str, title: u64, why: &str) {
+    static SAID_FULL: AtomicBool = AtomicBool::new(false);
+    if SAID_FULL.load(Ordering::Relaxed) {
+        return;
+    }
     static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if said.len() >= 16 {
+        SAID_FULL.store(true, Ordering::Relaxed);
+        return;
+    }
     if !said.iter().any(|h| h == hash) {
         said.push(hash.to_owned());
+        if said.len() >= 16 {
+            SAID_FULL.store(true, Ordering::Relaxed);
+        }
         tracing::warn!(
             hash,
             title = format_args!("{title:#x}"),
@@ -3900,10 +3911,21 @@ pub(crate) fn counters() -> Option<u64> {
 /// A listed program bound with its walks (its translation without queries).
 pub(crate) fn walks_bound(hash: &str) {
     count(hash, P_WALKS_BOUND);
+    static SAID_FULL: AtomicBool = AtomicBool::new(false);
+    if SAID_FULL.load(Ordering::Relaxed) {
+        return;
+    }
     static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if said.len() >= 16 {
+        SAID_FULL.store(true, Ordering::Relaxed);
+        return;
+    }
     if !said.iter().any(|h| h == hash) {
         said.push(hash.to_owned());
+        if said.len() >= 16 {
+            SAID_FULL.store(true, Ordering::Relaxed);
+        }
         tracing::warn!(hash, "host ray tracing: a program with query sites runs with its walks (its translation says why)");
     }
 }
@@ -3925,14 +3947,22 @@ pub(crate) fn walks_unbuilt(hash: &str) -> bool {
     if !run {
         dropped_unbuilt(hash, 0, "its walks of the console's structures, which nothing builds");
     } else {
-        static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
-        let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
-        if !said.iter().any(|h| h == hash) {
-            said.push(hash.to_owned());
-            tracing::warn!(
-                hash,
-                "host ray tracing: a program runs with its walks of the console's structures, which nothing builds"
-            );
+        static SAID_FULL: AtomicBool = AtomicBool::new(false);
+        if !SAID_FULL.load(Ordering::Relaxed) {
+            static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+            let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+            if said.len() >= 16 {
+                SAID_FULL.store(true, Ordering::Relaxed);
+            } else if !said.iter().any(|h| h == hash) {
+                said.push(hash.to_owned());
+                if said.len() >= 16 {
+                    SAID_FULL.store(true, Ordering::Relaxed);
+                }
+                tracing::warn!(
+                    hash,
+                    "host ray tracing: a program runs with its walks of the console's structures, which nothing builds"
+                );
+            }
         }
     }
     #[cfg(feature = "diagnostics")]
@@ -4188,16 +4218,24 @@ fn post_asks(d: u64) -> Vec<u64> {
             continue;
         }
         C[C_POST_OTHER_TYPE].fetch_add(1, Ordering::Relaxed);
-        static SAID: Mutex<Vec<u32>> = Mutex::new(Vec::new());
-        let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
-        if !said.contains(&kind) {
-            said.push(kind);
-            tracing::warn!(
-                kind,
-                dest = format_args!("{dest:#x}"),
-                "host ray tracing: the title asks for post-build information of a type other \
-                 than the compacted size; not answered"
-            );
+        static SAID_FULL: AtomicBool = AtomicBool::new(false);
+        if !SAID_FULL.load(Ordering::Relaxed) {
+            static SAID: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+            let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+            if said.len() >= 16 {
+                SAID_FULL.store(true, Ordering::Relaxed);
+            } else if !said.contains(&kind) {
+                said.push(kind);
+                if said.len() >= 16 {
+                    SAID_FULL.store(true, Ordering::Relaxed);
+                }
+                tracing::warn!(
+                    kind,
+                    dest = format_args!("{dest:#x}"),
+                    "host ray tracing: the title asks for post-build information of a type other \
+                     than the compacted size; not answered"
+                );
+            }
         }
     }
     asks
@@ -4606,14 +4644,22 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
     }
     if mode != COMPACT && mode != CLONE {
         C[C_COPY_OTHER_MODE].fetch_add(1, Ordering::Relaxed);
-        static SAID: Mutex<Vec<u32>> = Mutex::new(Vec::new());
-        let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
-        if !said.contains(&mode) {
-            said.push(mode);
-            tracing::warn!(
-                mode,
-                "host ray tracing: a structure copy of a mode other than clone and compact; made as a clone"
-            );
+        static SAID_FULL: AtomicBool = AtomicBool::new(false);
+        if !SAID_FULL.load(Ordering::Relaxed) {
+            static SAID: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+            let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+            if said.len() >= 16 {
+                SAID_FULL.store(true, Ordering::Relaxed);
+            } else if !said.contains(&mode) {
+                said.push(mode);
+                if said.len() >= 16 {
+                    SAID_FULL.store(true, Ordering::Relaxed);
+                }
+                tracing::warn!(
+                    mode,
+                    "host ray tracing: a structure copy of a mode other than clone and compact; made as a clone"
+                );
+            }
         }
     }
     // Size against a retained generation, then guarantee its execution order
@@ -9704,6 +9750,7 @@ mod prebuilt_tests {
 
     fn with_slabs(test: impl FnOnce(&ID3D12Device)) {
         let _serial = SLAB_TEST.lock().unwrap();
+        let _submissions = crate::host::TEST_SUBMISSION.lock().unwrap_or_else(|e| e.into_inner());
         let Some(device) = warp_device() else {
             eprintln!("no WARP device: structure lease test skipped");
             return;
@@ -10111,7 +10158,11 @@ mod prebuilt_tests {
             let previous = AtomicU64::new(0);
             assert!(take_stale_tables(&cache, current, &previous).is_none());
             let retired = take_stale_tables(&cache, current, &previous).unwrap();
-            crate::host::retire(retired);
+            // Other host tests share the global submission counters in this
+            // test process, so host::retire may defer here; dropping the stale
+            // tables directly keeps this slab test deterministic (no GPU
+            // submissions are open in this test).
+            drop(retired);
             assert!(old.upgrade().is_some());
             let before = memory().leased;
             drop(recording);

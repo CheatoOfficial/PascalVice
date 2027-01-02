@@ -1031,7 +1031,7 @@ impl<'a> Lanes<'a> {
     fn check_joins(&mut self, cond: &[Bool]) -> (Vec<Value>, Vec<Value>) {
         let mut wrong = Vec::new();
         let mut new_derived = Vec::new();
-        let mut seen_derived = HashSet::new();
+        let mut seen_derived = Set::default();
         let mut j = 0;
         let mut p = 0;
         // Checking an argument can resolve another join; it is checked too.
@@ -1171,7 +1171,7 @@ impl<'a> Lanes<'a> {
         // lowering refuses what reads it instead of taking the other
         // pair's lanes 32-63. Not where the low dword holds a number: see
         // the shortcut in `mask`.
-        let (mut high, mut split) = (Map::default(), HashSet::new());
+        let (mut high, mut split) = (Map::default(), Set::default());
         let keys = self.masks.keys().chain(self.other.keys());
         for &(lo, hi) in keys.chain(&self.seen) {
             if *high.entry(lo).or_insert(hi) != hi {

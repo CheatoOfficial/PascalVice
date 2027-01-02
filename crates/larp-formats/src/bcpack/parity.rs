@@ -216,7 +216,7 @@ struct Case {
 }
 
 /// Synthetic streams from Darner's BCPack regressions (GPL-3.0-or-later,
-/// https://git.gtahub.st/TrustNo1/Darner, `docs/bcpack.md`), each with the
+/// Darner by TrustNo1, `docs/bcpack.md`), each with the
 /// length and FNV-1a hash of GDK `BCPackDecompress` output.
 const GDK_CASES: &[Case] = &[
     Case {

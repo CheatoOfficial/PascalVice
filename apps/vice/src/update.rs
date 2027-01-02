@@ -11,9 +11,11 @@ use std::os::windows::{fs::MetadataExt, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
+use windows_sys::Win32::Storage::FileSystem::MoveFileW;
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::engine::Folders;
+use crate::system::wide;
 
 pub const RELEASES: &str = "https://github.com/CheatoOfficial/PascalVice/releases";
 pub const DISABLE_STARTUP_CHECK: &str = "PascalVice.update-off";
@@ -451,9 +453,11 @@ fn install_archive(
     }
     copy_state(from, layout)?;
     copy_shaders(from, layout, crate::system::free_space(layout));
-    // Windows refuses to replace an existing directory here, even if it
-    // appeared after our initial check.
-    fs::rename(layout, destination)?;
+    // MoveFileW refuses an existing destination, including an empty directory.
+    // SAFETY: both paths are NUL-terminated and live through the call.
+    if unsafe { MoveFileW(wide(layout).as_ptr(), wide(destination).as_ptr()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
     Ok(destination.join("PascalVice.exe"))
 }
 
@@ -665,6 +669,30 @@ mod tests {
             "original"
         );
         assert!(!old.answers().exists());
+    }
+
+    #[test]
+    fn a_destination_created_during_an_update_is_preserved() {
+        let t = temp();
+        let old = Folders {
+            root: t.0.join("old"),
+        };
+        let stage = t.0.join("stage");
+        let new = t.0.join("new");
+        let archive = t.0.join("release.zip");
+        fs::create_dir_all(old.root.join("data")).unwrap();
+        fs::write(old.root.join("data/save"), "original").unwrap();
+        fs::create_dir(&stage).unwrap();
+        let offer = fixture(&archive, &[]);
+
+        // The destination was free when the update started but appeared before publish.
+        fs::create_dir(&new).unwrap();
+        assert!(install_archive(&old, &offer, &archive, &stage, &new).is_err());
+
+        assert!(stage.join("PascalVice.exe").is_file());
+        assert_eq!(fs::read_to_string(stage.join("data/save")).unwrap(), "original");
+        assert_eq!(fs::read_dir(new).unwrap().count(), 0);
+        assert_eq!(fs::read_to_string(old.root.join("data/save")).unwrap(), "original");
     }
 
     #[test]

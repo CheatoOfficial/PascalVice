@@ -25,7 +25,7 @@
 
 use std::cell::RefCell;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicI8;
+use std::sync::atomic::{AtomicI8, AtomicU8};
 
 use super::*;
 use crate::live::{self, Live};
@@ -66,19 +66,35 @@ const COUNTS: usize = 3;
 struct Scores {
     scores: [[AtomicI8; KEYS]; KINDS],
     counts: [[AtomicU64; COUNTS]; KINDS],
+    probe_bits: [AtomicU8; KINDS],
+    trial_status: [AtomicU8; KINDS],
+    trial_list: [AtomicU64; KINDS],
 }
 
 static SCORES: [Scores; DRAW_COUNTER_SHARDS] = [const { Scores::new() }; DRAW_COUNTER_SHARDS];
 
 const MIX: u64 = 0x9E37_79B9_7F4A_7C15;
 
-/// One list in sixteen asks for every key, so that a key whose asks found
-/// nothing can show that they do now. A whole list, as no list finds what
-/// another left; by the hash of its number, or they would be the same few
-/// lists of every frame.
+const TRIAL_BITS_BASE: u8 = 4; // 1 in 16
+const TRIAL_BITS_MAX: u8 = 7; // 1 in 128
+
+const TRIAL_IDLE: u8 = 0;
+const TRIAL_PENDING: u8 = 1;
+const TRIAL_HIT_SEEN: u8 = 2;
+
+/// One list in sixteen (backing off up to 1 in 128 under sustained misses)
+/// asks for every key, so that a key whose asks found nothing can show that
+/// they do now. A whole list, as no list finds what another left; by the hash
+/// of its number, or they would be the same few lists of every frame.
+#[inline]
+fn on_trial_bits(list: u64, bits: u8) -> bool {
+    list.wrapping_mul(MIX) >> (64 - bits) == 0
+}
+
+#[cfg(test)]
 #[inline]
 fn on_trial(list: u64) -> bool {
-    list.wrapping_mul(MIX) >> 60 == 0
+    on_trial_bits(list, TRIAL_BITS_BASE)
 }
 
 impl Scores {
@@ -86,6 +102,9 @@ impl Scores {
         Self {
             scores: [const { [const { AtomicI8::new(0) }; KEYS] }; KINDS],
             counts: [const { [const { AtomicU64::new(0) }; COUNTS] }; KINDS],
+            probe_bits: [const { AtomicU8::new(TRIAL_BITS_BASE) }; KINDS],
+            trial_status: [const { AtomicU8::new(TRIAL_IDLE) }; KINDS],
+            trial_list: [const { AtomicU64::new(0) }; KINDS],
         }
     }
 
@@ -104,7 +123,40 @@ impl Scores {
 
     #[inline]
     fn asks(&self, kind: Kind, key: u64, list: u64, on: impl FnOnce() -> bool) -> bool {
-        if self.score(kind, key).load(Ordering::Relaxed) > SILENT || on_trial(list) || !on() {
+        if self.score(kind, key).load(Ordering::Relaxed) > SILENT {
+            return true;
+        }
+        let k = kind as usize;
+        let bits = self.probe_bits[k].load(Ordering::Relaxed);
+        if on_trial_bits(list, bits) {
+            if !on() {
+                return true;
+            }
+            let status = self.trial_status[k].load(Ordering::Relaxed);
+            if status == TRIAL_IDLE {
+                self.trial_list[k].store(list, Ordering::Relaxed);
+                self.trial_status[k].store(TRIAL_PENDING, Ordering::Relaxed);
+                return true;
+            }
+            if self.trial_list[k].load(Ordering::Relaxed) == list {
+                return true;
+            }
+            if status == TRIAL_PENDING {
+                let next = (bits + 1).min(TRIAL_BITS_MAX);
+                if next != bits {
+                    self.probe_bits[k].store(next, Ordering::Relaxed);
+                }
+                if !on_trial_bits(list, next) {
+                    self.trial_status[k].store(TRIAL_IDLE, Ordering::Relaxed);
+                    self.count(kind, 2);
+                    return false;
+                }
+            }
+            self.trial_list[k].store(list, Ordering::Relaxed);
+            self.trial_status[k].store(TRIAL_PENDING, Ordering::Relaxed);
+            return true;
+        }
+        if !on() {
             return true;
         }
         self.count(kind, 2);
@@ -116,6 +168,13 @@ impl Scores {
         self.count(kind, 0);
         if found {
             self.count(kind, 1);
+            let k = kind as usize;
+            if self.probe_bits[k].load(Ordering::Relaxed) != TRIAL_BITS_BASE {
+                self.probe_bits[k].store(TRIAL_BITS_BASE, Ordering::Relaxed);
+            }
+            if self.trial_status[k].load(Ordering::Relaxed) == TRIAL_PENDING {
+                self.trial_status[k].store(TRIAL_HIT_SEEN, Ordering::Relaxed);
+            }
         }
         let score = self.score(kind, key);
         let was = score.load(Ordering::Relaxed);
@@ -444,6 +503,74 @@ mod tests {
         }
         let trials = (1..=160_000).filter(|&n| on_trial(n)).count();
         assert!((9_900..=10_100).contains(&trials), "{trials}");
+    }
+
+    #[test]
+    fn sustained_misses_back_off_trial_probe_stride_and_hit_resets_immediately() {
+        let (_, non_trial) = lists();
+        let s = Box::new(Scores::new());
+        let k = Kind::Tables as usize;
+        for _ in SILENT..0 {
+            assert!(s.asks(Kind::Tables, 77, non_trial, || true));
+            s.told(Kind::Tables, 77, false);
+        }
+        assert_eq!(s.probe_bits[k].load(Ordering::Relaxed), TRIAL_BITS_BASE);
+
+        // Drive consecutive lists with zero hits until probe_bits reaches TRIAL_BITS_MAX (1 in 128).
+        let mut seen_bits = vec![s.probe_bits[k].load(Ordering::Relaxed)];
+        let mut list = 1u64;
+        while s.probe_bits[k].load(Ordering::Relaxed) < TRIAL_BITS_MAX && list < 10_000 {
+            if s.asks(Kind::Tables, 77, list, || true) {
+                s.told(Kind::Tables, 77, false);
+            }
+            let bits = s.probe_bits[k].load(Ordering::Relaxed);
+            if *seen_bits.last().unwrap() != bits {
+                seen_bits.push(bits);
+            }
+            list += 1;
+        }
+        assert_eq!(seen_bits, vec![4, 5, 6, 7], "backoff steps 16 -> 32 -> 64 -> 128");
+        // Another kind remains at base stride independently.
+        assert_eq!(s.probe_bits[Kind::Stages as usize].load(Ordering::Relaxed), TRIAL_BITS_BASE);
+
+        // At max backoff, sustained misses stay bounded at 1 in 128 (~100 hits in 12,800 lists).
+        let mut probed = 0usize;
+        for offset in 0..12_800u64 {
+            if s.asks(Kind::Tables, 77, list + offset, || true) {
+                probed += 1;
+                s.told(Kind::Tables, 77, false);
+            }
+        }
+        assert_eq!(s.probe_bits[k].load(Ordering::Relaxed), TRIAL_BITS_MAX);
+        assert!((80..=120).contains(&probed), "expected ~1/128 probes, got {probed}");
+
+        // Any hit immediately resets stride back to 1 in 16.
+        let hit_list = (list + 12_800..).find(|&n| on_trial_bits(n, TRIAL_BITS_MAX)).unwrap();
+        assert!(s.asks(Kind::Tables, 77, hit_list, || true));
+        s.told(Kind::Tables, 77, true);
+        assert_eq!(s.probe_bits[k].load(Ordering::Relaxed), TRIAL_BITS_BASE);
+    }
+
+    #[test]
+    fn hit_during_trial_list_prevents_backoff_despite_later_misses_in_same_list() {
+        let (_, non_trial) = lists();
+        let s = Box::new(Scores::new());
+        let k = Kind::Bundles as usize;
+        for key in [11u64, 22u64] {
+            for _ in SILENT..0 {
+                assert!(s.asks(Kind::Bundles, key, non_trial, || true));
+                s.told(Kind::Bundles, key, false);
+            }
+        }
+        let mut trials = (1..).filter(|&n| on_trial(n));
+        let t1 = trials.next().unwrap();
+        let t2 = trials.next().unwrap();
+        assert!(s.asks(Kind::Bundles, 11, t1, || true));
+        s.told(Kind::Bundles, 11, true);
+        assert!(s.asks(Kind::Bundles, 22, t1, || true));
+        s.told(Kind::Bundles, 22, false);
+        assert!(s.asks(Kind::Bundles, 22, t2, || true));
+        assert_eq!(s.probe_bits[k].load(Ordering::Relaxed), TRIAL_BITS_BASE);
     }
 
     /// What the tests ask of each memo: an entry, left and looked for under

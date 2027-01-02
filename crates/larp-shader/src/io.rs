@@ -342,7 +342,7 @@ pub fn raise(p: &Program, native: &NativeProgram) -> Result<Io, ShaderError> {
         },
         ..Io::default()
     };
-    let defs: std::collections::HashMap<Value, Site> = p
+    let defs: FastMap<Value, Site> = p
         .blocks
         .iter()
         .enumerate()
@@ -354,7 +354,7 @@ pub fn raise(p: &Program, native: &NativeProgram) -> Result<Io, ShaderError> {
                 .flat_map(move |(i, inst)| inst.writes.iter().map(move |w| (w.1, (b, i))))
         })
         .collect();
-    let phis: std::collections::HashMap<Value, (usize, usize)> = p
+    let phis: FastMap<Value, (usize, usize)> = p
         .blocks
         .iter()
         .enumerate()
@@ -518,11 +518,35 @@ fn push_pair(io: &mut Io, site: Site, pair: Pair, attribute: Attribute) {
     io.interps.push((site, pair.with(attribute)));
 }
 
+#[derive(Default)]
+struct FxHasher(u64);
+
+impl std::hash::Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+type FastMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<FxHasher>>;
+
 /// Finds the first halves of interpolations.
 struct Halves<'a> {
     p: &'a Program,
-    defs: &'a std::collections::HashMap<Value, Site>,
-    phis: &'a std::collections::HashMap<Value, (usize, usize)>,
+    defs: &'a FastMap<Value, Site>,
+    phis: &'a FastMap<Value, (usize, usize)>,
 }
 
 impl Halves<'_> {

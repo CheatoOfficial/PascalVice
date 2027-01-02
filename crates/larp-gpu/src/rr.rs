@@ -784,13 +784,34 @@ fn water_inputs(
     Some(convert::Water { surface, depth, turn, scene_depth: (scene_depth.clone(), view) })
 }
 
-fn said_once(why: String) {
-    static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
-    if said.len() < 16 && !said.contains(&why) {
-        tracing::info!("Ray Reconstruction: left out of the guides: {why} (said once)");
-        said.push(why);
+const SAID_CAP: usize = 16;
+
+fn said_once_in(full: &AtomicBool, said: &Mutex<Vec<String>>, why: String, log: impl FnOnce(&str)) -> bool {
+    if full.load(Relaxed) {
+        return false;
     }
+    let mut said = said.lock().unwrap_or_else(|e| e.into_inner());
+    if said.len() >= SAID_CAP {
+        full.store(true, Relaxed);
+        return false;
+    }
+    if !said.contains(&why) {
+        log(&why);
+        said.push(why);
+        if said.len() >= SAID_CAP {
+            full.store(true, Relaxed);
+        }
+        return true;
+    }
+    false
+}
+
+fn said_once(why: String) {
+    static SAID_FULL: AtomicBool = AtomicBool::new(false);
+    static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    said_once_in(&SAID_FULL, &SAID, why, |why| {
+        tracing::info!("Ray Reconstruction: left out of the guides: {why} (said once)");
+    });
 }
 
 pub(crate) fn gather(
@@ -1154,5 +1175,23 @@ mod tests {
         for (actual, expected) in transformed.iter().zip([0.0f32, 0.0, 0.0, 1.0]) {
             assert!((actual - expected).abs() < 1e-5, "got {transformed:?}");
         }
+    }
+
+    #[test]
+    fn said_once_logs_up_to_cap_then_skips_mutex() {
+        let full = AtomicBool::new(false);
+        let said = Mutex::new(Vec::new());
+        let mut logged = Vec::new();
+        for i in 0..SAID_CAP {
+            assert!(said_once_in(&full, &said, format!("reason-{i}"), |w| logged.push(w.to_owned())));
+            // Duplicate within cap does not re-log.
+            assert!(!said_once_in(&full, &said, format!("reason-{i}"), |w| logged.push(w.to_owned())));
+        }
+        assert_eq!(logged.len(), SAID_CAP);
+        assert!(full.load(Relaxed));
+        // Hold the mutex across post-saturation calls: skipping the lock avoids deadlock.
+        let _guard = said.lock().unwrap();
+        assert!(!said_once_in(&full, &said, "reason-overflow".into(), |w| logged.push(w.to_owned())));
+        assert_eq!(logged.len(), SAID_CAP);
     }
 }

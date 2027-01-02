@@ -89,6 +89,7 @@ pub fn sources() -> &'static [&'static str] {
         // The phone screen's rules are not in `emit::rules_for`: a change of them
         // is a change of the translator.
         include_str!("emit/by_hash/phone_emissive.rs"),
+        include_str!("emit/by_hash/phone_emissive_floor.rs"),
         include_str!("emit/container.rs"),
         include_str!("emit/counted.rs"),
         include_str!("emit/f16native.rs"),
@@ -180,6 +181,7 @@ pub const SWITCHES: &[&str] = &[
     "LARP_NO_LIVE_QUADS",
     "LARP_PACKED_SHIFTS",
     "LARP_PAIRED_SHADOWS",
+    "LARP_PHONE_FLOOR",
     "LARP_PINGPONG_EXCHANGE",
     "LARP_PIXEL_WAVE_SKIP",
     "LARP_PLAIN_INTS",

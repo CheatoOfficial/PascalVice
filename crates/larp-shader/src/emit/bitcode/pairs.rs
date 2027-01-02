@@ -38,7 +38,12 @@
 //! one, group memory of several waves, a barrier there) is refused with its reason, and the
 //! program keeps its other forms.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use std::hash::BuildHasherDefault;
+
+use super::{FxHashMap, FxHasher};
+
+type FxHashSet<K> = HashSet<K, BuildHasherDefault<FxHasher>>;
 
 use super::{Attr, Bin, Inst, Module, Op, Rmw, Term, Ty, TypeDef, V, for_each_operand, map_operands, pred, successors};
 
@@ -161,13 +166,13 @@ struct Pairing<'m> {
     /// Per block: the block whose per-lane branch opens the region holding it.
     head: Vec<Option<usize>>,
     /// Per such opening block: where its region joins.
-    join: HashMap<usize, usize>,
+    join: FxHashMap<usize, usize>,
     /// The joins.
-    joins: HashSet<usize>,
+    joins: FxHashSet<usize>,
     /// The two lanes' values of an instruction, where they are not the instruction itself.
-    map: HashMap<u32, [V; 2]>,
+    map: FxHashMap<u32, [V; 2]>,
     /// The ballots of the first and of the second lanes, by the 64-lane ballot.
-    ballots: HashMap<u32, [V; 2]>,
+    ballots: FxHashMap<u32, [V; 2]>,
     /// Phis whose operands are named when every block is done: (phi, lane).
     later: Vec<(u32, usize)>,
     /// The console lane and the console thread index of the thread's two lanes.
@@ -226,13 +231,13 @@ impl Module {
         // values and the values joined behind it vary, which can make more branches per-lane.
         let mut var = vec![false; count];
         let mut head: Vec<Option<usize>> = vec![None; n];
-        let mut join: HashMap<usize, usize> = HashMap::new();
+        let mut join: FxHashMap<usize, usize> = FxHashMap::default();
         loop {
             let mut changed = false;
             // values
             loop {
                 let mut more = false;
-                let joins: HashSet<usize> = join.values().copied().collect();
+                let joins: FxHashSet<usize> = join.values().copied().collect();
                 for &b in &rpo {
                     let regional = head[b].is_some();
                     let joined = joins.contains(&b);
@@ -314,12 +319,12 @@ impl Module {
         }
 
         // what the rewrite cannot carry
-        let mut ballots: HashSet<u32> = HashSet::new();
+        let mut ballots: FxHashSet<u32> = FxHashSet::default();
         // per region (by its head): the instructions in it that read group memory, and that
         // write it; an atomic whose old value nothing uses only writes (a byte or a half of a
         // dword is written by two atomics on the lane's own dword)
-        let mut region_access: HashMap<usize, (Vec<u32>, Vec<u32>)> = HashMap::new();
-        let mut used: HashSet<u32> = HashSet::new();
+        let mut region_access: FxHashMap<usize, (Vec<u32>, Vec<u32>)> = FxHashMap::default();
+        let mut used: FxHashSet<u32> = FxHashSet::default();
         for inst in &self.insts {
             for_each_operand(&inst.op, |v| {
                 if let V::Inst(x) = v {
@@ -472,8 +477,8 @@ impl Module {
             head,
             join,
             joins,
-            map: HashMap::new(),
-            ballots: HashMap::new(),
+            map: FxHashMap::default(),
+            ballots: FxHashMap::default(),
             later: Vec::new(),
             lane: [lane_a, lane_b],
             flat: [flat_a, flat_b],
@@ -695,8 +700,8 @@ impl Pairing<'_> {
         let own = |m: &Module, i: u32| matches!(m.dx_code(i), Some(WAVE_LANE_INDEX | FLAT_THREAD_ID));
         let first_join = self.m.new_block();
         // the second lane's copy, from the instructions as they came
-        let copy: HashMap<usize, usize> = region.iter().map(|&x| (x, self.m.new_block())).collect();
-        let mut local: HashMap<u32, V> = HashMap::new();
+        let copy: FxHashMap<usize, usize> = region.iter().map(|&x| (x, self.m.new_block())).collect();
+        let mut local: FxHashMap<u32, V> = FxHashMap::default();
         for &x in &region {
             let cx = copy[&x];
             for i in self.m.blocks[x].phis.clone() {

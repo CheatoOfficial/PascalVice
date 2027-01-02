@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="270" viewBox="0 0 1180 270" role="img" aria-label="In the lab tracks: CPU floor with Core 2 PR 41 and pre-SSE4.1 research, GPU floor with RX 580 PR 36 and Maxwell 1 PR 45 plus Kepler and Fermi research notes, and launcher and high-end scaling with PRs 44, 49, 50 and 51.">
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="270" viewBox="0 0 1180 270" role="img" aria-label="In the lab tracks: CPU floor with Core 2 PR 41 and pre-SSE4.1 research, GPU floor with RX 580 PR 36 and Maxwell 1 PR 45 plus Kepler and Fermi research notes, and launcher and high-end scaling with draft PRs 44, 49 and 51 plus merged worker scaling and lock fast paths.">
   <title>In the lab: open tracks</title>
   <defs>
     <linearGradient id="lbg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#141a36"/><stop offset="1" stop-color="#0d1026"/></linearGradient>
@@ -44,7 +44,7 @@
       <g font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="13" fill="#d4d0ea">
         <text x="806" y="110"><tspan font-weight="700" fill="#f6f3ff">PR #44</tspan> - presets + hardware-aware Auto.</text>
         <text x="806" y="138"><tspan font-weight="700" fill="#f6f3ff">PR #49</tspan> - larger cache tiers + VICE_CONSOLE.</text>
-        <text x="806" y="166"><tspan font-weight="700" fill="#f6f3ff">PR #50</tspan> - engine worker scaling on 32 GiB+ PCs.</text>
+        <text x="806" y="166"><tspan font-weight="700" fill="#f6f3ff">Merged</tspan> - #50 worker scaling + #113-#121 lock fast paths.</text>
         <text x="806" y="194"><tspan font-weight="700" fill="#f6f3ff">PR #51</tspan> - 1440p / 2160p resolution suggestions.</text>
       </g>
       <rect x="806" y="208" width="186" height="24" rx="12" fill="#0d1126" stroke="#c9beff" stroke-opacity=".45"/>

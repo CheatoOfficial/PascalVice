@@ -6,7 +6,7 @@
 //! callbacks, then a DLL's `DllMain`.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,18 @@ struct Mapped {
 
 /// Every title image we mapped, in load order.
 static IMAGES: Mutex<Vec<Mapped>> = Mutex::new(Vec::new());
+/// Count of `IMAGES` entries with `attached == true`, maintained under `IMAGES`
+/// with `SeqCst` so `on_thread` can return early without locking `IMAGES`.
+static ATTACHED_IMAGES: AtomicUsize = AtomicUsize::new(0);
+
+fn decrement_attached(removed: usize) {
+    if removed == 0 {
+        return;
+    }
+    let prev = ATTACHED_IMAGES
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(removed));
+    debug_assert!(prev.is_ok(), "ATTACHED_IMAGES underflow: {removed}");
+}
 
 fn images() -> std::sync::MutexGuard<'static, Vec<Mapped>> {
     IMAGES.lock().unwrap_or_else(|e| e.into_inner())
@@ -43,7 +55,18 @@ pub(crate) fn mapped(image: &LoadedImage) {
     unsafe { std::ptr::from_ref(&ON_THREAD).read_volatile() };
     let image = Arc::new(image.clone());
     let mut images = images();
-    images.retain(|m| m.image.base() != image.base());
+    let mut removed = 0;
+    images.retain(|m| {
+        if m.image.base() != image.base() {
+            true
+        } else {
+            if m.attached {
+                removed += 1;
+            }
+            false
+        }
+    });
+    decrement_attached(removed);
     images.push(Mapped {
         image,
         attached: false,
@@ -57,7 +80,10 @@ pub(crate) fn attached(base: usize) {
     let mut images = images();
     if let Some(i) = images.iter().position(|m| m.image.base() == base) {
         let mut m = images.remove(i);
-        m.attached = true;
+        if !m.attached {
+            ATTACHED_IMAGES.fetch_add(1, Ordering::SeqCst);
+            m.attached = true;
+        }
         images.push(m);
     }
     static AT_EXIT: std::sync::Once = std::sync::Once::new();
@@ -70,8 +96,12 @@ pub(crate) fn attached(base: usize) {
 }
 
 pub(crate) fn detached(base: usize) {
-    if let Some(m) = images().iter_mut().find(|m| m.image.base() == base) {
+    let mut images = images();
+    if let Some(m) = images.iter_mut().find(|m| m.image.base() == base)
+        && m.attached
+    {
         m.attached = false;
+        decrement_attached(1);
     }
 }
 
@@ -92,14 +122,19 @@ const DETACH_DEADLINE: Duration = Duration::from_secs(5);
 /// `DLL_PROCESS_DETACH`, DLLs in reverse initialisation order, then the
 /// exe's TLS callbacks; then the CRT ends the process.
 extern "C" fn detach_all() {
-    let attached: Vec<_> = images()
-        .iter_mut()
-        .filter(|m| m.attached)
-        .map(|m| {
-            m.attached = false;
-            m.image.clone()
-        })
-        .collect();
+    let attached: Vec<_> = {
+        let mut images = images();
+        let attached: Vec<_> = images
+            .iter_mut()
+            .filter(|m| m.attached)
+            .map(|m| {
+                m.attached = false;
+                m.image.clone()
+            })
+            .collect();
+        decrement_attached(attached.len());
+        attached
+    };
     let (dlls, exes): (Vec<_>, Vec<_>) =
         attached.into_iter().rev().partition(|i| i.info().is_dll());
     tracing::info!(
@@ -474,7 +509,19 @@ fn end_other_threads(keep: &[u32]) {
 }
 
 pub(crate) fn unmapped(base: usize) {
-    images().retain(|m| m.image.base() != base);
+    let mut images = images();
+    let mut removed = 0;
+    images.retain(|m| {
+        if m.image.base() != base {
+            true
+        } else {
+            if m.attached {
+                removed += 1;
+            }
+            false
+        }
+    });
+    decrement_attached(removed);
 }
 
 /// `DisableThreadLibraryCalls` for a title image; `None` if `base` is not
@@ -502,6 +549,9 @@ unsafe extern "system" fn on_thread(_: *mut c_void, reason: u32, _: *mut c_void)
     }
     if EXITING.load(Ordering::SeqCst) {
         return; // our exit watchdog, or threads ending with the process
+    }
+    if ATTACHED_IMAGES.load(Ordering::SeqCst) == 0 {
+        return;
     }
     // A snapshot: title code may map and attach another DLL from here.
     let notify: Vec<_> = images()
@@ -795,5 +845,16 @@ mod tests {
         assert!(saw_me);
         assert!(saw_worker);
         assert_eq!(worker_in_ntdll, Some(false));
+    }
+
+    #[test]
+    fn on_thread_fast_returns_without_locking_images_when_none_attached() {
+        // Hold IMAGES across the call; if on_thread touches IMAGES while
+        // ATTACHED_IMAGES == 0 it will deadlock (or panic on non-reentrant lock).
+        let _guard = images();
+        assert_eq!(ATTACHED_IMAGES.load(Ordering::SeqCst), 0);
+        // SAFETY: no attached images; fast-return exits before reading pointers.
+        unsafe { on_thread(std::ptr::null_mut(), DLL_THREAD_ATTACH, std::ptr::null_mut()) };
+        unsafe { on_thread(std::ptr::null_mut(), DLL_THREAD_DETACH, std::ptr::null_mut()) };
     }
 }

@@ -23,6 +23,7 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::Registry::{
     HKEY, KEY_QUERY_VALUE, RRF_RT_REG_QWORD, RRF_RT_REG_SZ, RegCloseKey, RegGetValueW,
 };
+use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OPENFILENAMEW,
@@ -150,6 +151,16 @@ pub fn cpu() -> Option<String> {
         name
     };
     Some(name.trim().to_owned()).filter(|n| !n.is_empty())
+}
+
+/// Installed physical memory in GiB, rounded down; `None` if Windows will not say.
+pub fn ram_gib() -> Option<u64> {
+    let mut status = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `status` is initialized with its size and outlives the call.
+    (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.ullTotalPhys >> 30)
 }
 
 /// A number in the registry.

@@ -575,11 +575,12 @@ pub(crate) fn ask_ahead(ranges: &[(usize, usize)]) {
 
 // Physical views fall back to guarded reads. Filter them before allocating
 // page intervals, retaining duplicates for the batch and retry logic.
-fn watchable_pages(
+fn watchable_pages_into(
     ranges: &[(usize, usize)],
     mut is_view: impl FnMut(usize) -> bool,
-) -> Vec<(usize, usize)> {
-    let mut pieces = Vec::new();
+    pieces: &mut Vec<(usize, usize)>,
+) {
+    pieces.clear();
     for &(start, end) in ranges {
         if start >= end {
             continue;
@@ -591,40 +592,55 @@ fn watchable_pages(
             pieces.push((first, end.div_ceil(PAGE)));
         }
     }
+}
+
+#[cfg(test)]
+fn watchable_pages(
+    ranges: &[(usize, usize)],
+    is_view: impl FnMut(usize) -> bool,
+) -> Vec<(usize, usize)> {
+    let mut pieces = Vec::new();
+    watchable_pages_into(ranges, is_view, &mut pieces);
     pieces
 }
 
 fn ask_ahead_ranges(ranges: &[(usize, usize)], allow_singletons: bool) -> Vec<(usize, usize)> {
-    let mut pieces = watchable_pages(ranges, known_view);
-    if pieces.is_empty() || (!allow_singletons && pieces.len() < 2) {
-        return Vec::new();
+    thread_local! {
+        static AHEAD_PIECES: std::cell::RefCell<Vec<(usize, usize)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
     }
-    pieces.sort_unstable();
-    let mut covered = Vec::new();
-    let mut i = 0;
-    while i < pieces.len() {
-        let first = pieces[i].0;
-        let mut last = pieces[i].1;
-        let mut k = i + 1;
-        while k < pieces.len()
-            && pieces[k].0 <= last + AHEAD_GAP
-            && last.max(pieces[k].1) - first <= AHEAD_MAX
-        {
-            last = last.max(pieces[k].1);
-            k += 1;
+    AHEAD_PIECES.with_borrow_mut(|pieces| {
+        watchable_pages_into(ranges, known_view, pieces);
+        if pieces.is_empty() || (!allow_singletons && pieces.len() < 2) {
+            return Vec::new();
         }
-        if k - i >= 2 {
-            ask_run(&pieces[i..k], &mut covered);
+        pieces.sort_unstable();
+        let mut covered = Vec::new();
+        let mut i = 0;
+        while i < pieces.len() {
+            let first = pieces[i].0;
+            let mut last = pieces[i].1;
+            let mut k = i + 1;
+            while k < pieces.len()
+                && pieces[k].0 <= last + AHEAD_GAP
+                && last.max(pieces[k].1) - first <= AHEAD_MAX
+            {
+                last = last.max(pieces[k].1);
+                k += 1;
+            }
+            if k - i >= 2 {
+                ask_run(&pieces[i..k], &mut covered);
+            }
+            i = k;
         }
-        i = k;
-    }
-    if allow_singletons {
-        // A failed batch can leave uncovered ranges when it splits down
-        // to individual pieces. Ask about those once for the submission.
-        ask_singletons(&pieces, &mut covered, ask_kernel);
-    }
-    merge_page_intervals(&mut covered);
-    covered
+        if allow_singletons {
+            // A failed batch can leave uncovered ranges when it splits down
+            // to individual pieces. Ask about those once for the submission.
+            ask_singletons(pieces, &mut covered, ask_kernel);
+        }
+        merge_page_intervals(&mut covered);
+        covered
+    })
 }
 
 /// Append successful singletons for one final merge (victorportelada,

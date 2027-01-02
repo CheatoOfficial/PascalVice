@@ -1671,8 +1671,8 @@ fn textures() -> std::sync::MutexGuard<'static, Textures> {
 /// unordered access), by the address of their memory: what a view the
 /// title places in that memory in another format shows ([`alias_of`]). A
 /// texture leaves the table before it is freed.
-static TARGETS_AT: std::sync::Mutex<std::collections::BTreeMap<u64, usize>> =
-    std::sync::Mutex::new(std::collections::BTreeMap::new());
+static TARGETS_AT: std::sync::RwLock<std::collections::BTreeMap<u64, usize>> =
+    std::sync::RwLock::new(std::collections::BTreeMap::new());
 
 /// A placed target may still be registered while a fence or staged view
 /// holds it. Only the current mapping can answer a new alias or cast query.
@@ -1722,7 +1722,7 @@ pub(crate) fn alias_of(this: This) -> Option<This> {
         return None;
     }
     // Under the table's lock: a texture leaves it before it is freed.
-    let targets = TARGETS_AT.lock().unwrap_or_else(|e| e.into_inner());
+    let targets = TARGETS_AT.read().unwrap_or_else(|e| e.into_inner());
     let (other, pin) = current_target(&targets, r.data() as u64)?;
     let matches = same_shape(&resource(other).desc, &r.desc);
     drop(targets);
@@ -1793,7 +1793,7 @@ pub(crate) fn cast_at(
     let placed; // Keep a placed target through hosted, dropping outside TARGETS_AT.
     let written = {
         // Under the table's lock: a texture leaves it before it is freed.
-        let targets = TARGETS_AT.lock().unwrap_or_else(|e| e.into_inner());
+        let targets = TARGETS_AT.read().unwrap_or_else(|e| e.into_inner());
         let (written, pin) = current_target(&targets, address)?;
         placed = pin;
         let w = &resource(written).desc;
@@ -2955,7 +2955,7 @@ fn register_resource(resource: Box<Resource>, iid: *const Iid, out: *mut This) -
         // the identity visible to current_target.
         if !fills(&desc) && !resource.host.placed.load(Ordering::Relaxed) {
             TARGETS_AT
-                .lock()
+                .write()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(resource.data() as u64, at);
             object_changed(resource.data() as u64);
@@ -3028,7 +3028,7 @@ impl Drop for Resource {
             }
             crate::texevents::object_released(std::ptr::from_ref::<Resource>(self).cast());
             if !fills(&self.desc) {
-                let mut targets = TARGETS_AT.lock().unwrap_or_else(|e| e.into_inner());
+                let mut targets = TARGETS_AT.write().unwrap_or_else(|e| e.into_inner());
                 let at = self.data() as u64;
                 if targets.get(&at) == Some(&(std::ptr::from_ref::<Resource>(self) as usize)) {
                     targets.remove(&at);
@@ -3402,7 +3402,7 @@ pub(crate) fn with_textures_at<T>(address: u64, feed: impl FnOnce(Vec<AtAddress>
 /// object's (`crate::texevents`).
 pub(crate) fn object_at(address: u64) -> Option<ObjectAt> {
     let target = {
-        let targets = TARGETS_AT.lock().unwrap_or_else(|e| e.into_inner());
+        let targets = TARGETS_AT.read().unwrap_or_else(|e| e.into_inner());
         current_target(&targets, address)
     };
     if target.is_some() {
@@ -3599,7 +3599,7 @@ impl Placed {
             // Only the initializing thread publishes, after get_or_init has
             // completed. Recheck under the target lock: an unmap during make
             // must not overwrite a newer target at the same address.
-            let mut targets = TARGETS_AT.lock().unwrap_or_else(|e| e.into_inner());
+            let mut targets = TARGETS_AT.write().unwrap_or_else(|e| e.into_inner());
             if self.live() {
                 targets.insert(address, object);
                 drop(targets);
@@ -4396,7 +4396,7 @@ pub(crate) mod placed_unmap_tests {
         let fresh = texture_at_table(at, &target).unwrap();
         assert!(!old.initialize(at, || panic!("evicted entry attempted creation")));
         assert!(old.get().is_none());
-        assert_eq!(TARGETS_AT.lock().unwrap().get(&at).copied(), fresh.get().map(|p| p as usize));
+        assert_eq!(TARGETS_AT.read().unwrap().get(&at).copied(), fresh.get().map(|p| p as usize));
         drop(fresh);
         cleanup(at);
     }
@@ -4417,7 +4417,7 @@ pub(crate) mod placed_unmap_tests {
             late
         }));
         let fresh = texture_at_table(at, &target).unwrap();
-        assert_eq!(TARGETS_AT.lock().unwrap().get(&at).copied(), fresh.get().map(|p| p as usize));
+        assert_eq!(TARGETS_AT.read().unwrap().get(&at).copied(), fresh.get().map(|p| p as usize));
         drop(old);
         drop(fresh);
         cleanup(at);

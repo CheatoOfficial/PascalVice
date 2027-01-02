@@ -338,10 +338,41 @@ fn texture(view: View) -> Option<Bound> {
     Some(Bound { copy, words, title, unordered, binding })
 }
 
+const NOTE_SHARED_CAP: usize = 16;
+
+fn note_shared_in(
+    full: &AtomicBool,
+    said: &Mutex<Vec<(i32, u64, u32)>>,
+    key: (i32, u64, u32),
+    log: impl FnOnce((i32, u64, u32)),
+) -> bool {
+    if full.load(Relaxed) {
+        return false;
+    }
+    let mut said = said.lock().unwrap_or_else(|e| e.into_inner());
+    if said.len() >= NOTE_SHARED_CAP {
+        full.store(true, Relaxed);
+        return false;
+    }
+    if !said.contains(&key) {
+        said.push(key);
+        if said.len() >= NOTE_SHARED_CAP {
+            full.store(true, Relaxed);
+        }
+        log(key);
+        return true;
+    }
+    false
+}
+
 /// Says once per format and size that a texture the raw chain uses is one of the alias pool's
 /// tiled members: unless `LARP_ALIAS_OWN` has its format, others may write over its memory.
 fn note_shared(copy: &HostTexture) {
     use windows::Win32::Graphics::Direct3D12::D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE;
+    static SAID_FULL: AtomicBool = AtomicBool::new(false);
+    if SAID_FULL.load(Relaxed) {
+        return;
+    }
     static SAID: std::sync::Mutex<Vec<(i32, u64, u32)>> = std::sync::Mutex::new(Vec::new());
     // SAFETY: a live texture; its description never changes.
     let desc = unsafe { copy.texture.GetDesc() };
@@ -349,11 +380,9 @@ fn note_shared(copy: &HostTexture) {
         return;
     }
     let key = (desc.Format.0, desc.Width, desc.Height);
-    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
-    if !said.contains(&key) {
-        said.push(key);
+    note_shared_in(&SAID_FULL, &SAID, key, |key| {
         tracing::info!(format = key.0, width = key.1, height = key.2, "LARP_RR_RAW_POOLED");
-    }
+    });
 }
 
 fn input(lookup: Lookup<'_>, slot: Slot, missing: &'static str) -> Result<Bound, &'static str> {
@@ -2117,5 +2146,23 @@ mod tests {
         assert_eq!([float(&bytes, 0x190), float(&bytes, 0x90)], [1.5, 0.25]);
         assert_eq!(float(&bytes, 0x74).to_bits(), 9, "an integer word survives the float carrier bit for bit");
         assert_ne!(word(&bytes, FRAME_VALUE - 4), 0xdead_beef, "the control: the neighbouring word is not the frame value");
+    }
+
+    #[test]
+    fn rr_raw_note_shared_logs_up_to_cap_then_skips_mutex() {
+        let full = AtomicBool::new(false);
+        let said = Mutex::new(Vec::new());
+        let mut logged = Vec::new();
+        for i in 0..NOTE_SHARED_CAP as u64 {
+            let key = (28, 64 + i, 64);
+            assert!(note_shared_in(&full, &said, key, |k| logged.push(k)));
+            assert!(!note_shared_in(&full, &said, key, |k| logged.push(k)));
+        }
+        assert_eq!(logged.len(), NOTE_SHARED_CAP);
+        assert!(full.load(Relaxed));
+        // Holding the mutex proves post-saturation calls do not lock it.
+        let _guard = said.lock().unwrap();
+        assert!(!note_shared_in(&full, &said, (28, 999, 999), |k| logged.push(k)));
+        assert_eq!(logged.len(), NOTE_SHARED_CAP);
     }
 }

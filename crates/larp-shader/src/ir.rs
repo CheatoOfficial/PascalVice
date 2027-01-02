@@ -1388,6 +1388,36 @@ fn early_out_continuation(p: &Program, b: usize) -> Option<usize> {
     }
 }
 
+#[derive(Default)]
+struct Fx(u64);
+
+impl std::hash::Hasher for Fx {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.0 = (self.0.rotate_left(5) ^ (i as u64)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+type FastMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<Fx>>;
+type FastSet<K> = std::collections::HashSet<K, std::hash::BuildHasherDefault<Fx>>;
+
 /// As [`without_early_outs`], and also without the branches that only skip a
 /// region when no lane is left for it: an `s_cbranch_execz` whose target is
 /// where the skipped code ends up anyway (`if (c) { ... }` with nothing
@@ -1415,12 +1445,12 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
     let n = p.blocks.len();
     // Scalars moved from register to register (a scalar the compiler parked in a VGPR lane
     // comes back by such a move, `unspill`) are the value they copy.
-    let mut copy: std::collections::HashMap<Value, Value> = Default::default();
+    let mut copy: FastMap<Value, Value> = Default::default();
     // Values something reads, directly or through joins. A scalar operation none of whose
     // results is read reads nothing either (the compiler restores EXEC from a saved mask
     // and overwrites it at once where two branches end together).
-    let mut live: std::collections::HashSet<Value> = Default::default();
-    let idle = |inst: &Inst, live: &std::collections::HashSet<Value>| {
+    let mut live: FastSet<Value> = Default::default();
+    let idle = |inst: &Inst, live: &FastSet<Value>| {
         let name = inst.name();
         matches!(inst.fields, crate::gfx10::Fields::Sop { .. })
             && !(name.starts_with("s_setpc")
@@ -1470,7 +1500,7 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
     // when EXEC is empty (otherwise the watchdog aborts the tile and leaves dark 8x8
     // mosaic slabs on the water surface, Issue #24).
     let stalls = |b: usize, target: usize, first: usize, inside: &[bool]| -> bool {
-        use std::collections::{BTreeMap, BTreeSet, HashSet};
+        use std::collections::{BTreeMap, BTreeSet};
         type Facts = (BTreeSet<Value>, BTreeMap<Value, bool>);
         type State = (usize, usize, Facts);
         let exec = |r: &(Reg, Value)| matches!(r.0, Reg::S(c) if c == EXEC || c == EXEC + 1);
@@ -1575,7 +1605,7 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
             }
         };
         let decided_cycle = |start: State| -> bool {
-            let mut seen: HashSet<State> = HashSet::new();
+            let mut seen: FastSet<State> = FastSet::default();
             let mut work = vec![start];
             let mut budget = 20_000u32;
             while let Some(start) = work.pop() {
@@ -1610,8 +1640,8 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
             false
         };
         let any_cycle = |start: State| -> bool {
-            let mut visiting = HashSet::new();
-            let mut finished = HashSet::new();
+            let mut visiting: FastSet<State> = FastSet::default();
+            let mut finished: FastSet<State> = FastSet::default();
             let mut work = vec![(false, start)];
             let mut budget = 20_000u32;
             while let Some((leaving, state)) = work.pop() {
@@ -1758,7 +1788,7 @@ pub(crate) fn left(p: &Program) -> Vec<Left> {
 }
 
 /// The value `v` is a copy of, followed to the end of `copy`'s chains.
-fn follow(copy: &std::collections::HashMap<Value, Value>, mut v: Value) -> Value {
+fn follow(copy: &FastMap<Value, Value>, mut v: Value) -> Value {
     while let Some(&c) = copy.get(&v) {
         v = c;
     }
@@ -1767,7 +1797,7 @@ fn follow(copy: &std::collections::HashMap<Value, Value>, mut v: Value) -> Value
 
 /// The one value every argument of the scalar `phi` comes to (the phi's own value left
 /// aside, as a loop's back edge brings it), if there is one.
-fn single_source(copy: &std::collections::HashMap<Value, Value>, phi: &Phi) -> Option<Value> {
+fn single_source(copy: &FastMap<Value, Value>, phi: &Phi) -> Option<Value> {
     let mut one = None;
     for x in phi
         .args
@@ -1787,7 +1817,7 @@ fn single_source(copy: &std::collections::HashMap<Value, Value>, phi: &Phi) -> O
 /// is a copy of that value. A phi that merges a real change is not. Repeats until no phi is
 /// added, for a phi may pass through the ones before it. Ported from our VIctory commit 077f9da
 /// (Bruno Magalhães).
-fn copy_through_phis(p: &Program, copy: &mut std::collections::HashMap<Value, Value>) {
+fn copy_through_phis(p: &Program, copy: &mut FastMap<Value, Value>) {
     let mut added = true;
     while added {
         added = false;

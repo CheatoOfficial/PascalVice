@@ -31,6 +31,37 @@
 //! Also used to remove redundant first-lane reads when a compute wave runs natively.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
+
+#[derive(Default)]
+struct Fx(u64);
+
+impl Hasher for Fx {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.0 = (self.0.rotate_left(5) ^ (i as u64)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+type Map<K, V> = HashMap<K, V, BuildHasherDefault<Fx>>;
+type Set<K> = HashSet<K, BuildHasherDefault<Fx>>;
 
 use super::wave::{self, Shape};
 use crate::gfx10::{Fields, Operand};
@@ -47,9 +78,9 @@ struct Loop {
 pub(super) struct Alike {
     /// Values (scalars, SCC, VGPR dwords) alike in every lane of the console wave where they
     /// are written.
-    same: HashSet<Value>,
+    same: Set<Value>,
     /// Block writing each value (none: a program input).
-    def: HashMap<Value, usize>,
+    def: Map<Value, usize>,
     loops: Vec<Loop>,
     /// Per block: the loops it lies in.
     inside: Vec<Vec<usize>>,
@@ -98,7 +129,7 @@ impl Alike {
         let wave_any = |d: usize| st.wave_any.get(d).copied().flatten().is_some();
         let mut out = Vec::new();
         let mut made = vec![false; p.blocks.len()];
-        let mut seen = HashSet::new();
+        let mut seen = Set::default();
         for (d, region) in &self.regions {
             if self.together[*d]
                 || !needs
@@ -146,7 +177,7 @@ impl Alike {
         st: &Structured,
         v: Value,
         made: &mut [bool],
-        seen: &mut HashSet<Value>,
+        seen: &mut Set<Value>,
     ) {
         let is_mask = |x: Value| st.masks.contains_key(&x) || st.highs.contains_key(&x);
         let exec = |r: Reg| matches!(r, Reg::S(c) if c == EXEC || c == EXEC + 1);
@@ -155,7 +186,7 @@ impl Alike {
                 made[b] = true;
             }
         };
-        let mut sections: HashMap<usize, HashMap<usize, wave::Section>> = HashMap::new();
+        let mut sections: Map<usize, HashMap<usize, wave::Section>> = Map::default();
         let mut work = vec![v];
         while let Some(v) = work.pop() {
             // (a value once: SSA values have one writer, and a loop's joins lead back to
@@ -335,12 +366,12 @@ pub(super) fn find(p: &Program, st: &Structured, own_reads: &[Value]) -> Option<
         }
         (0..n).filter(|&x| fwd[x] && back[x]).collect()
     };
-    let joins: HashMap<usize, Vec<usize>> =
+    let joins: Map<usize, Vec<usize>> =
         (0..n).filter(|&b| reached(b) && !p.blocks[b].phis.is_empty()).map(|b| (b, between(b))).collect();
     // ---- everything alike until a rule says otherwise ----
     let is_mask = |v: Value| st.masks.contains_key(&v) || st.highs.contains_key(&v);
-    let mut def: HashMap<Value, usize> = HashMap::new();
-    let mut same: HashSet<Value> = HashSet::new();
+    let mut def: Map<Value, usize> = Map::default();
+    let mut same: Set<Value> = Set::default();
     for &(reg, v) in &p.inputs {
         // (the wave's scalars on entry; not the lanes' thread ids)
         if matches!(reg, Reg::S(c) if c != EXEC && c != EXEC + 1) {

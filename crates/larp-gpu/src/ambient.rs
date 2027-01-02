@@ -189,9 +189,28 @@ fn parse(set: &str) -> Set {
     }
 }
 
-fn set_cell() -> &'static Mutex<Set> {
-    static SET: OnceLock<Mutex<Set>> = OnceLock::new();
-    SET.get_or_init(|| Mutex::new(parse(&std::env::var("LARP_AMBIENT").unwrap_or_default())))
+fn encode_set(set: Set) -> u64 {
+    match set {
+        Set::Off => 0,
+        Set::Estimate(level) => (1u64 << 32) | (level.to_bits() as u64),
+        Set::Constant(level) => (2u64 << 32) | (level.to_bits() as u64),
+    }
+}
+
+fn decode_set(bits: u64) -> Set {
+    let level = f32::from_bits(bits as u32);
+    match bits >> 32 {
+        1 => Set::Estimate(level),
+        2 => Set::Constant(level),
+        _ => Set::Off,
+    }
+}
+
+fn set_cell() -> &'static std::sync::atomic::AtomicU64 {
+    static SET: OnceLock<std::sync::atomic::AtomicU64> = OnceLock::new();
+    SET.get_or_init(|| {
+        std::sync::atomic::AtomicU64::new(encode_set(parse(&std::env::var("LARP_AMBIENT").unwrap_or_default())))
+    })
 }
 
 /// The lighting preset chosen live in the F10 settings menu: 0 follows
@@ -238,7 +257,7 @@ pub fn set_lighting_preset(choice: Option<u8>) {
             tracing::info!(preset = name, ambient, night, "ambient lighting preset: updated live from F10 menu");
         }
         None => {
-            let base = *set_cell().lock().unwrap_or_else(|e| e.into_inner());
+            let base = decode_set(set_cell().load(AtomicOrdering::Relaxed));
             let night = f32::from_bits(night_cell().load(AtomicOrdering::Relaxed));
             tracing::info!(?base, night, "ambient lighting preset: following ambient-live.txt (updated live from F10 menu)");
         }
@@ -270,12 +289,12 @@ fn set() -> Set {
     if let Some(set) = preset_ambient(PRESET.load(AtomicOrdering::Relaxed)) {
         return set;
     }
-    *set_cell().lock().unwrap_or_else(|e| e.into_inner())
+    decode_set(set_cell().load(AtomicOrdering::Relaxed))
 }
 
 pub(crate) fn set_live(spec: &str) {
     let parsed = parse(spec);
-    *set_cell().lock().unwrap_or_else(|e| e.into_inner()) = parsed;
+    set_cell().store(encode_set(parsed), AtomicOrdering::Relaxed);
     tracing::info!(?parsed, "ambient stand-in: updated live from F1 menu");
 }
 
@@ -577,18 +596,40 @@ fn parse_specular(set: &str) -> Option<Specular> {
     Some(Specular { share, sky })
 }
 
-fn specular_cell() -> &'static Mutex<Option<Specular>> {
-    static SET: OnceLock<Mutex<Option<Specular>>> = OnceLock::new();
-    SET.get_or_init(|| Mutex::new(parse_specular(&std::env::var("LARP_AMBIENT_SPECULAR").unwrap_or_default())))
+fn encode_specular(spec: Option<Specular>) -> u64 {
+    match spec {
+        None => 0,
+        Some(s) => ((s.share.to_bits() as u64) << 32) | (s.sky.to_bits() as u64),
+    }
+}
+
+fn decode_specular(bits: u64) -> Option<Specular> {
+    if bits == 0 {
+        None
+    } else {
+        Some(Specular {
+            share: f32::from_bits((bits >> 32) as u32),
+            sky: f32::from_bits(bits as u32),
+        })
+    }
+}
+
+fn specular_cell() -> &'static std::sync::atomic::AtomicU64 {
+    static SET: OnceLock<std::sync::atomic::AtomicU64> = OnceLock::new();
+    SET.get_or_init(|| {
+        std::sync::atomic::AtomicU64::new(encode_specular(parse_specular(
+            &std::env::var("LARP_AMBIENT_SPECULAR").unwrap_or_default(),
+        )))
+    })
 }
 
 fn specular() -> Option<Specular> {
-    *specular_cell().lock().unwrap_or_else(|e| e.into_inner())
+    decode_specular(specular_cell().load(AtomicOrdering::Relaxed))
 }
 
 pub(crate) fn set_specular_live(spec: &str) {
     let parsed = parse_specular(spec);
-    *specular_cell().lock().unwrap_or_else(|e| e.into_inner()) = parsed;
+    specular_cell().store(encode_specular(parsed), AtomicOrdering::Relaxed);
     tracing::info!(?parsed, "ambient specular: updated live from F1 menu");
 }
 
@@ -2835,13 +2876,9 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     if (role == Role::Air && (constant > 0.0 || !air_on())) || (role == Role::AlphaAir && (constant > 0.0 || !alpha_air_on())) {
         return false;
     }
-    static SAID: Mutex<u32> = Mutex::new(0);
-    {
-        let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
-        if *said < 5 {
-            *said += 1;
-            tracing::info!(?role, size = ?views.size, level, constant, "a stand-in for the indirect light");
-        }
+    static SAID: AtomicU32 = AtomicU32::new(0);
+    if SAID.load(Ordering::Relaxed) < 5 && SAID.fetch_add(1, Ordering::Relaxed) < 5 {
+        tracing::info!(?role, size = ?views.size, level, constant, "a stand-in for the indirect light");
     }
     list.keep(&pass.cells);
     list.keep(&pass.points);

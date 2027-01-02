@@ -978,8 +978,18 @@ impl Xma {
     /// Fills this worker's contexts one block at a time. Each context
     /// belongs to exactly one decoder worker.
     /// `busy` is the caller's list, kept between calls for its memory.
-    /// Returns how many contexts are enabled.
-    fn pump_partition(&self, busy: &mut Vec<u32>, worker: usize, workers: usize) -> u32 {
+    /// Returns how many contexts are enabled and whether any still needs work.
+    fn pump_partition(&self, busy: &mut Vec<u32>, worker: usize, workers: usize) -> PumpOutcome {
+        self.pump_partition_with(busy, worker, workers, tuning())
+    }
+
+    fn pump_partition_with(
+        &self,
+        busy: &mut Vec<u32>,
+        worker: usize,
+        workers: usize,
+        tuning: &Tuning,
+    ) -> PumpOutcome {
         let start = Instant::now();
         busy.clear();
         // Two workers own even and odd slots. A lone successful spawn owns both.
@@ -997,7 +1007,7 @@ impl Xma {
         }
         let mut active = 0;
         let mut first = true;
-        let tuning = tuning();
+        let mut waiting_hold = false;
         // Keep a voice in the next round if it wrote a block or decoded ahead.
         // Bound the pass when decoding ahead so one voice cannot monopolize it.
         let mut rounds = 0;
@@ -1013,7 +1023,11 @@ impl Xma {
                     return false;
                 };
                 active += u32::from(first);
-                step_tuned(index, context, voice, &slot.ring, tuning)
+                let keep = step_tuned(index, context, voice, &slot.ring, tuning);
+                if !keep && voice.dry_since.is_some() {
+                    waiting_hold = true;
+                }
+                keep
             });
             first = false;
         }
@@ -1026,7 +1040,27 @@ impl Xma {
             count::PASS_US.fetch_max(took.as_micros() as u64, Ordering::Relaxed);
             count::ACTIVE[worker].store(u64::from(active), Ordering::Relaxed);
         }
-        active
+        PumpOutcome {
+            active,
+            needs_work: !busy.is_empty() || waiting_hold,
+        }
+    }
+}
+
+const IDLE_REST_MS: u64 = 20;
+const ACTIVE_REST_MS: u64 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PumpOutcome {
+    active: u32,
+    needs_work: bool,
+}
+
+fn adaptive_rest_ms(outcome: PumpOutcome) -> u64 {
+    if outcome.active > 0 && outcome.needs_work {
+        ACTIVE_REST_MS
+    } else {
+        IDLE_REST_MS
     }
 }
 
@@ -1345,19 +1379,20 @@ fn wake_decoder_slot(index: u32) {
                     let mut busy = Vec::new();
                     let mut said = Instant::now();
                     loop {
-                        let active = xma().pump_partition(&mut busy, worker, workers);
+                        let outcome = xma().pump_partition(&mut busy, worker, workers);
                         if worker == 0 {
                             gaps::report(&mut said);
                         }
                         #[cfg(feature = "diagnostics")]
                         let rested = Instant::now();
-                        // A 256-byte output block lasts 2.7 ms at 48 kHz mono.
-                        // Even an enable between the scan and park leaves a
-                        // token: the bit is published before the owner's unpark.
-                        let rest_ms = if active == 0 { 20 } else { 2 };
+                        // A 256-byte output block lasts 2.7 ms at 48 kHz mono, so poll
+                        // at 2 ms only while voices still need decode/refill work; park
+                        // 20 ms when idle, stalled/ended, or ring+lead full, relying on
+                        // `enable`/`advance_read` unparks for instant wakeup.
+                        let rest_ms = adaptive_rest_ms(outcome);
                         std::thread::park_timeout(Duration::from_millis(rest_ms));
                         #[cfg(feature = "diagnostics")]
-                        if active > 0 {
+                        if outcome.needs_work {
                             count::REST_US.fetch_max(rested.elapsed().as_micros() as u64, Ordering::Relaxed);
                         }
                     }
@@ -1528,10 +1563,12 @@ extern "system" fn submit(
     data: *const c_void,
     notification: u32,
 ) -> HRESULT {
-    static SEEN: Mutex<u64> = Mutex::new(0);
-    if command < 64 && *lock(&SEEN) & 1 << command == 0 {
-        *lock(&SEEN) |= 1 << command;
-        tracing::debug!(command, "audio coprocessor: first command of this kind");
+    static SEEN: AtomicU64 = AtomicU64::new(0);
+    if command < 64 {
+        let bit = 1u64 << command;
+        if SEEN.load(Ordering::Relaxed) & bit == 0 && SEEN.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+            tracing::debug!(command, "audio coprocessor: first command of this kind");
+        }
     }
     let word = |at: usize| -> Option<u32> {
         // SAFETY: the command's data starts with these u32 fields.
@@ -1668,19 +1705,19 @@ mod tests {
             xma.enable(index, |i| wakes.push(i));
         }
         assert_eq!(wakes, [0, 63, 64, 129, 64]);
-        assert_eq!(xma.pump_partition(&mut busy, 0, 2), 2);
-        assert_eq!(xma.pump_partition(&mut busy, 1, 2), 2);
-        assert_eq!(xma.pump_partition(&mut busy, 0, 1), 4);
+        assert_eq!(xma.pump_partition(&mut busy, 0, 2).active, 2);
+        assert_eq!(xma.pump_partition(&mut busy, 1, 2).active, 2);
+        assert_eq!(xma.pump_partition(&mut busy, 0, 1).active, 4);
         for index in [0, 64, 64] {
             xma.disable(index);
         }
-        assert_eq!(xma.pump_partition(&mut busy, 0, 2), 0);
-        assert_eq!(xma.pump_partition(&mut busy, 1, 2), 2);
+        assert_eq!(xma.pump_partition(&mut busy, 0, 2).active, 0);
+        assert_eq!(xma.pump_partition(&mut busy, 1, 2).active, 2);
         for index in [63, 129] {
             xma.disable(index);
         }
         assert!(xma.active_mask.iter().all(|word| word.load(Ordering::Acquire) == 0));
-        assert_eq!(xma.pump_partition(&mut busy, 0, 1), 0);
+        assert_eq!(xma.pump_partition(&mut busy, 0, 1).active, 0);
     }
 
     #[test]
@@ -1693,7 +1730,7 @@ mod tests {
         std::thread::scope(|scope| {
             let worker = scope.spawn(|| {
                 let mut busy = Vec::new();
-                assert_eq!(xma.pump_partition(&mut busy, 1, 2), 0);
+                assert_eq!(xma.pump_partition(&mut busy, 1, 2).active, 0);
                 ready.send(()).unwrap();
                 // Force the wake before park, without an intervening blocking wait
                 // on this thread that could consume the unpark token.
@@ -1703,7 +1740,7 @@ mod tests {
                     std::thread::yield_now();
                 }
                 std::thread::park_timeout(Duration::from_secs(5));
-                tx.send(xma.pump_partition(&mut busy, 1, 2)).unwrap();
+                tx.send(xma.pump_partition(&mut busy, 1, 2).active).unwrap();
             });
             scanned.recv_timeout(Duration::from_secs(2)).unwrap();
             let threads = [std::thread::current(), worker.thread().clone()];
@@ -2007,5 +2044,123 @@ mod tests {
         assert!(heap_range_fits(16, 16, 0));
         assert!(!heap_range_fits(16, 8, 9));
         assert!(!heap_range_fits(16, usize::MAX - 7, 16));
+    }
+
+    #[test]
+    fn adaptive_rest_ms_parks_when_idle_or_without_pending_work() {
+        assert_eq!(adaptive_rest_ms(PumpOutcome { active: 0, needs_work: false }), IDLE_REST_MS);
+        assert_eq!(adaptive_rest_ms(PumpOutcome { active: 2, needs_work: false }), IDLE_REST_MS);
+        assert_eq!(adaptive_rest_ms(PumpOutcome { active: 1, needs_work: true }), ACTIVE_REST_MS);
+        assert_eq!(adaptive_rest_ms(PumpOutcome { active: 0, needs_work: true }), IDLE_REST_MS);
+    }
+
+    #[test]
+    fn pump_partition_adaptive_park_across_voice_states() {
+        let (ring_ptr, ring_apu) = heap_alloc(BLOCK_BYTES * 2, 256).unwrap();
+        let (in_ptr, in_apu) = heap_alloc(xma::PACKET_BYTES, xma::PACKET_BYTES).unwrap();
+        // One packet with 1 frame (`frames = 1`, `first_frame_bit = 0`) and a
+        // 32-bit frame at bit 32 (`15`-bit length field > `LENGTH_BITS`).
+        // SAFETY: test owns `in_ptr` for `xma::PACKET_BYTES` bytes.
+        unsafe {
+            std::ptr::copy_nonoverlapping((1u32 << 26).to_be_bytes().as_ptr(), in_ptr, 4);
+            std::ptr::copy_nonoverlapping((32u16 << 1).to_be_bytes().as_ptr(), in_ptr.add(4), 2);
+        }
+
+        let mut words = [[0u32; 16]; 1];
+        let xma = Xma::new(words.as_mut_ptr() as usize, 1);
+        let context = xma.context(0).unwrap();
+        let mut busy = Vec::new();
+        let tuning = Tuning {
+            priority: false,
+            lead_ms: 60,
+            hold: Duration::from_secs(60),
+            refill: true,
+        };
+
+        // 1. Idle (no active voices): parks 20 ms.
+        let idle = xma.pump_partition_with(&mut busy, 0, 1, &tuning);
+        assert_eq!(idle, PumpOutcome { active: 0, needs_work: false });
+        assert_eq!(adaptive_rest_ms(idle), IDLE_REST_MS);
+
+        // Enable slot 0: ring of 2 blocks, 48 kHz mono (want = 48000 * 60 / 1000 = 2880 samples).
+        xma.enable(0, |_| {});
+        context.set_field(0, 22, 5, 2);
+        context.set_field(1, 27, 2, 3); // 48 kHz
+        context.set_field(1, 31, 1, 0); // ring full (not writable)
+        // SAFETY: `context.0` points to the 16-word context array for slot 0.
+        unsafe { AtomicU32::from_ptr(context.0.add(7)).store(ring_apu, Ordering::Release) };
+
+        // 2. Ended/stalled voice (`ended && pcm.is_empty()`): parks 20 ms.
+        {
+            let mut voice = lock(&xma.slots[0].voice);
+            let v = voice.as_mut().unwrap();
+            v.ended = true;
+        }
+        let ended = xma.pump_partition_with(&mut busy, 0, 1, &tuning);
+        assert_eq!(ended, PumpOutcome { active: 1, needs_work: false });
+        assert_eq!(adaptive_rest_ms(ended), IDLE_REST_MS);
+
+        // 3. Ring-full + lead-full (`writable == 0`, `pcm.len() >= want`): parks 20 ms.
+        {
+            let mut voice = lock(&xma.slots[0].voice);
+            let v = voice.as_mut().unwrap();
+            v.ended = false;
+            v.pcm.extend(std::iter::repeat_n(11i16, 2880));
+        }
+        let full = xma.pump_partition_with(&mut busy, 0, 1, &tuning);
+        assert_eq!(full, PumpOutcome { active: 1, needs_work: false });
+        assert_eq!(adaptive_rest_ms(full), IDLE_REST_MS);
+
+        // 4. Dry-hold state (`valid == 0`, `hold > 0`): stays at 2 ms until hold expires.
+        {
+            let mut voice = lock(&xma.slots[0].voice);
+            voice.as_mut().unwrap().pcm.clear();
+        }
+        let dry = xma.pump_partition_with(&mut busy, 0, 1, &tuning);
+        assert_eq!(dry, PumpOutcome { active: 1, needs_work: true });
+        assert_eq!(adaptive_rest_ms(dry), ACTIVE_REST_MS);
+
+        // Once hold expires, voice transitions to `ended` and parks at 20 ms.
+        let expired_tuning = Tuning {
+            priority: false,
+            lead_ms: 60,
+            hold: Duration::from_millis(1),
+            refill: true,
+        };
+        {
+            let mut voice = lock(&xma.slots[0].voice);
+            voice.as_mut().unwrap().dry_since = Some(Instant::now() - Duration::from_millis(10));
+        }
+        let expired = xma.pump_partition_with(&mut busy, 0, 1, &expired_tuning);
+        assert_eq!(expired, PumpOutcome { active: 1, needs_work: false });
+        assert_eq!(adaptive_rest_ms(expired), IDLE_REST_MS);
+
+        // 5. Active-refill hitting the 64-round pass cap: keeps 2 ms park.
+        // SAFETY: `context.0` points to the 16-word context array for slot 0.
+        unsafe { AtomicU32::from_ptr(context.0.add(5)).store(in_apu, Ordering::Release) };
+        context.set_field(0, 0, 12, 1); // 1 input packet
+        context.set_field(0, 12, 8, 255); // loop forever
+        context.set_field(0, 20, 2, 1); // input 0 valid
+        context.set_field(1, 17, 3, 7); // loop start skips 7 subframes (> 1 subframe kept)
+        context.set_field(2, 0, 26, 32); // read bit = 32
+        context.set_field(3, 0, 26, 32); // loop start = 32
+        context.set_field(4, 0, 26, 32); // loop end = 32
+        context.set_field(1, 31, 1, 0); // ring full, decoding lead ahead
+        {
+            let mut voice = lock(&xma.slots[0].voice);
+            let v = voice.as_mut().unwrap();
+            v.ended = false;
+            v.dry_since = None;
+            v.pcm.clear();
+            v.skip = 100_000;
+        }
+        let active_refill = xma.pump_partition_with(&mut busy, 0, 1, &tuning);
+        assert_eq!(active_refill, PumpOutcome { active: 1, needs_work: true });
+        assert_eq!(adaptive_rest_ms(active_refill), ACTIVE_REST_MS);
+        assert!(!busy.is_empty());
+
+        xma.disable(0);
+        heap_free(in_ptr);
+        heap_free(ring_ptr);
     }
 }

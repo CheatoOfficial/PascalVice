@@ -607,6 +607,12 @@ const GLOBALS: &[(&str, &str, &str, Class)] = &[
     ),
     ("emit/by_hash.rs", "tls", "LOWERING", ThreadScope),
     ("emit/by_hash.rs", "tls", "PHONE_EMISSIVE_ON", ThreadScope),
+    (
+        "emit/by_hash.rs",
+        "phone_floor_enabled",
+        "ON",
+        EnvCache("LARP_PHONE_FLOOR"),
+    ),
     ("emit/lower.rs", "nan_scrub", "ON", EnvCache("LARP_NAN_SCRUB")),
     ("emit/sites.rs", "empty_walks", "ASKED", EnvCache("LARP_EMPTY_WALKS")),
     ("emit/sites.rs", "missed", "ON", EnvCache("LARP_RT_MISS")),

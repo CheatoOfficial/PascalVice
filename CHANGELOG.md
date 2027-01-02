@@ -4,9 +4,81 @@ PascalVice continues PascalVODKA. For current downloads use [PascalVice Releases
 
 In the historical PascalVODKA numbering, 1.0.0-pv20 became 0.9.18 and 1.0.0-pv21 became 0.9.19. Earlier performance figures describe the builds and hardware named in their own entries, not the latest PascalVice release.
 
-## Unreleased (after 0.9.24)
+## Unreleased (after 0.9.27)
 
-Merged into `main` since 0.9.24; no release has been built from these yet.
+Merged into `main` since 0.9.27; no release has been built from these yet.
+
+**Changed**
+
+- Shader translation uses FxHash collections in structuring, wave-uniformity analysis, spill rewriting, bitcode optimization, lane pairing, and lowering (#177-#183, #186, #187, #190, #192, #196, #198). PR #200 extends this to descriptor-uniformity memoization and mesh-barrier and LDS-read tracking. PR #205 uses FxHash for liveness and scalar-copy tracking in the IR skip-removal pass. The shader I/O, per-lane bit analysis, scalar-value analysis and wave simulation passes also use FxHash (#207, #210, #213, #214). Unit-tested (`larp-shader`: 359 passed, 8 ignored); no in-game speedup measured.
+
+**Fixed**
+
+- The launcher updater now preserves an existing destination folder if it appears while a release is being staged.
+
+**Pending drafts - not merged, not in a release**
+
+- Legacy resource barriers for devices without enhanced barriers (draft PR #36): RX 580 reached the world with legacy
+  barrier translation; in testing and not merged.
+- CPU floor beyond AVX1 (draft PR #41): a baseline x86-64 engine (`vodka-v1.exe`), `--target core2` translation to
+  SSE4.1/SSSE3/SSE2 images for Core 2 and older CPUs, and launcher/loader selection. Native instruction tests and a
+  Bochs CPU-model smoke test pass; the in-game Core 2 run has not been done.
+- Launcher presets and hardware-aware Auto (draft PR #44): a Preset row with Auto (this PC), Potato (60 shown), Low,
+  Balanced, Quality, Ultra and Custom; `cargo test -p vice` passes and the built window was driven through its preset
+  and row-edit paths with Win32 messages. Not merged or tested in a release package.
+- FL 11_0 device creation fallback (draft PR #45): when `D3D12CreateDevice` at FL 12_0 fails, the host retries at
+  FL 11_0 before refusing; the Shader Model 6.6 and enhanced-barrier checks are unchanged. WARP tests pass; not yet run
+  on a Maxwell 1 card (GTX 750 Ti), and no compatibility claim is made.
+- High-end PC scaling (draft PRs #49, #51): larger kept-mip, inflate and DStorage cache tiers plus an opt-in
+  `VICE_CONSOLE=series-x` test override (PR #49, with optional tuning notes in `docs/support.md`); and 1440p/2160p Auto
+  resolution suggestions clamped to the screen (PR #51, coordinated with PR #44's presets). Unit tests pass; GPU validation
+  pending. Not merged, not in a release.
+- Phone-screen floor gate fix (draft PR #71): applies `LARP_PHONE_FLOOR = 1` under the default Night lighting =
+  Correct; unit tests pass, retest built and running in the test package.
+- Phone lux diagnostic (draft PR #72): opt-in `LARP_LOG_PHONE_LUX=1` logs the title's lux buffer `[L, 1/L, 8, 1/8]`
+  every 5 s with the floor and emissive boost ratios and a one-time used-binding list. Off by default; unit tests pass
+  and GPU-tested in game (L 256 outdoors at noon, 13.6 in the motel room). Not merged, not in a release.
+- XeSS frame generation on NVIDIA/AMD (draft PR #63) adds experimental 3x and 4x for explicit requests with the bundled runtime. Applies after a restart. Real GPU validation is pending.
+- Mesh and draw recording optimizations for low-core and high-core CPUs (draft PR #61): tests pass, GPU validation
+  pending. Not merged.
+- Repository moderation guard for malware lures and prompt injection (draft PR #54): deterministic scanner with unit
+  tests; not enabled and not merged.
+- Native mesh shaders on Turing (draft PR #195): opt-in `LARP_MESH_PROXY = 0` uses the system D3D12 runtime instead of the bundled mesh emulation proxy. The default is unchanged. Unit tests pass; a GTX 1660 Super run is still needed.
+
+## 0.9.27 (2 January 2027)
+
+**Changed**
+
+- CPU-side hot-path lock fast paths and worker scaling: on 16+ logical CPUs with at least 32 GiB RAM the launcher now leaves startup/preload/in-world worker counts to the engine instead of pinning 4/4/2, while explicit `vice.ini` switches still override (#50); lock-free empty fast paths for descriptor `WAITING`/`MADE_LATE`/`STATED_LATE` (#113), texevents `OBJECT_UPLOADS` (#114), shadow `SNAPS` (#115) and host `RETIRED` bury (#116); xasync `CALLS` is an `RwLock` with an atomic empty fast path (#117); audio coprocessor `SEEN` is an `AtomicU64` (#118); the list `SPARE_STATES` mutex has an `AtomicUsize` empty/full hint (#121); the draw command-signature cache `MADE` is an `RwLock` with a read fast path (#124); and host `Batch::flush` reuses its ahead-ranges scratch buffer instead of allocating per flush (#125); thin `Front::put_with` reserves all command words upfront and skips redundant blob zeroing (#126); host `Batch::flush` moves gathered elements to `wide_for_each` without copying (#130); and `watch::ask_ahead` reuses thread-local page-interval scratch (#129); and draw `HEAP_PICKS` is an `RwLock<FastMap>` with per-heap mutexes (#131); descriptor `VIEWS` is an `RwLock` with read-side lookups (#134); and overlay barrier loops append directly via `append_bracket` without per-plane temporary vectors (#135); and resource `TARGETS_AT` is an `RwLock` with read-side lookup paths (#137). mips `PENDING_LOADED` is an `RwLock` with an `AtomicUsize` empty fast path (#141). Unit-tested; no in-game speedup claim yet.
+- Pipeline name index `PIPELINE_NAMES` is an `RwLock<FastMap>` with a non-blocking `try_read` diagnostic lookup (#148).
+- Pipeline blob `QUEUED` is an `RwLock<FastMap>` with an `AtomicUsize` empty fast path (#146).
+- Pipeline `SHARED` is now an `RwLock<FastMap>` with a zero-clone read fast path and non-blocking diagnostic readers (#144).
+- Descriptor staging `CHANGES` and descriptor `ENDED` release logs are now `RwLock`s, so reader paths share the lock while appends still take the write lock (#150, #151).
+- Descriptor staging `NAMED` is now an `RwLock` with a shared read fast path for repeat view lookups, while inserts and invalidation keep the write lock (#153).
+- Descriptor staging range indexes `RANGED`, `RANGED_ENTRIES` and `RANGED_PLACED`, the `OPEN_SETS` registry and descriptor `VIEW_HEAPS` are now `RwLock`s so change lookups and registry reads share the lock while inserts and removals keep the write lock (#154, #156, #157, #158).
+- Frame-rate target clamps a requested frame-generation multiplier to what the generator can actually show (for example 3x/4x asked on 2x-capped MVFG/FSR), so a 60 shown target aims at 33.3 ms rendered rather than 50 ms (#161).
+- Frame-rate target remembers its settled rungs in `data\target-state.txt` for the next start with the same target configuration, output resolution and generator cap, restoring them before world frames so repeated launches skip startup render-scale steps; the first run with a new configuration still steps (#164, #171).
+- Host upload/copyback deduplication sets and copyback ticket maps use the existing FxHash `FastSet`/`FastMap` (#163), and the HLE xmem allocation registry uses a pointer-keyed hasher (#166). Mips maintenance compaction maps/sets, pipeline blob on-disk index shards and the pipeline root-signature cache use the same FxHash collections (#168, #170, #173).
+- DirectStorage `LARP_DSTORAGE_ZLIB_RECLAIM` is now on by default on systems with at most 20 GiB RAM, keeping compressed data reclaimable under memory pressure; explicit `0`/`off`/`false`/`no` or on values still override. Live 16 GiB RAM / GTX 1060 6 GB run: working set 7.71-8.72 GiB, 0 hitches over 550+ frames, stable frame times (#82).
+
+- Diagnostic: `LARP_LOG_INDIRECT_BARRIERS = 1` (off by default) logs `ExecuteIndirect` sites that follow a compute dispatch with no intervening barrier ordering indirect arguments. Reports the kind, stride, max count, argument address/length, the last writer and last barrier sync/access pair (up to 32 distinct sites per list). Conservative list-level audit for the GTX 10 `0x887A0006` indirect/BatchCull reports (#138).
+
+## 0.9.26 (2 January 2027)
+
+**Fixed**
+
+- `larp-gpu` release builds compile again after the `built_made_matches_slots` cfg gate fix (#88, for #87).
+- Launcher frame-generation labels fixed: 3x/4x choices now read `Intel Arc XeSS` and the Frame generation row warns when the chosen generator caps at 2x (issue #67, PR #69).
+- Shipped `ambient-live.txt` now uses `gloss=1`, `gloss_day=0.12` (was `1.5`, `0`) and `preset_night=0,0.01` (was `1,0.01`) so metallic paint and wheel rims keep sky reflections in daylight and contrast in shadow/night, and F10 **Night / contrast** gives deep shadows in unlit rooms (issue #106 comparison captures). With `preset_night=0,0.01` the ambient fill is off under that preset so unlit rooms go black and the metallic fix also holds at sunset/night; set `preset_night=1,0.01` if you prefer ambient fill there. `specular=0` and the other values are unchanged; in the default follow-file/Day modes lower `ambient=` for deeper night shadows/metallic contrast.
+
+**Changed**
+
+- CPU-side performance work (unit-tested, no in-game measurement claimed): draw `set_table_noted` guard with the BuiltMade mask and lock-free `ambient_count` (#87); stack/TLS scratch in `XMemMapPhysicalPagesScatter` (#91); lock-free mounted-drive mask in `files::translate` (#92); skip the tick-hold sleep when Reflex reports CPU-bound and back off refused sleep-mode changes (#93); 4-slot atomic Bink movie cache (#94); persistent 3-worker texture detile pool (#95); DirectStorage reader timing only with INFO logging and amortized cycle sampling (#96); bind-buffer trim hysteresis/cooldown with deferred oversized-indirect release (#97); cached steady-state Lift thread priority (#98); throttled SDL poll/hotplug cadence and cached PlayStation pad flag (#99); adaptive XMA decoder worker park (#100); `WaitOnAddress` DSP drain with last-completion wake and attached-image loader fast path (#101); same-frame saturation cache in texture job rounds (#102); adaptive bind-memo trial-probe backoff (1/16 to 1/128, reset on hit) (#105).
+- Support guide additions: HDD storage guidance for late textures (`docs/support.md`, #62) and optional `ambient-live.txt` indoor-light and reflection notes (#108).
+- Mesh proxy batching optimizations (#103, `third-party/meshemu/proxy/proxy.cpp` + rebuilt `bin/d3d12.dll`): deduplicates batched compute state, adds a `BatchAlloc` bump fast-path and diffs `FlushBatch` graphics arguments. Contributor GTX 1060 6 GB run showed clean picture parity and steady timing against stock; external hang behavior unchanged.
+- Validation switch `LARP_FG_UNFOCUSED = 1`: lets frame generation present generated pictures while the game window is not foreground (off by default, so a background window still spends nothing on generated frames). Used by the background 1080p60 package validation, which must never take focus or input.
+
+## 0.9.25 (1 January 2027)
 
 **Added**
 
@@ -17,6 +89,20 @@ Merged into `main` since 0.9.24; no release has been built from these yet.
   uses them (FasterMP uses F8 and F9). (#37)
 - `LARP_PERF_OVERLAY_COMPACT = 1` (also `true`, `on` or `yes`) hides the per-pool memory list in the performance overlay
   while keeping the total VRAM used, target and budget. Off by default. (#38)
+- Opt-in `LARP_PHONE_FLOOR = 1` (also `on` or `true`) enables a constant 1/24 emissive floor on the phone-screen path,
+  adapted from deVIant-2 0.4.6 (`73131f82`). Off by default; default shader output is unchanged, and day, indoor and
+  night comparisons with it enabled are still to do. Under the default Night lighting = Correct it needs the
+  draft gate fix in PR #71. (#64)
+
+**Changed**
+
+- Hot per-frame logging paths take no mutex once their message caps are reached, and two small ambient settings use
+  atomics instead of locks: the indirect-light stand-in's "a stand-in for the indirect light" counter is atomic (#74);
+  the mesh-drain per-program message and the diagnostic "said once" lists in the ray-tracing, host, buffer/readback,
+  Ray Reconstruction and Streamline code skip their mutex after their first 16 (or 24/64) entries (#73, #75-#77, #80);
+  the `LARP_AMBIENT` and `LARP_AMBIENT_SPECULAR` cells are lock-free atomics (#78); the mip pacing job list uses a
+  stack array and the title-fix log throttle an `AtomicU64` (#79). No behavior change besides the capped log lists.
+- Repository: restored the old PascalVODKA anti-malware comment guard and issue-log check GitHub Actions (#84).
 
 **Fixed**
 
@@ -30,6 +116,10 @@ Merged into `main` since 0.9.24; no release has been built from these yet.
   `LARP_DUALSENSE`, `LARP_HAPTICS_GAIN_DB`, `LARP_HAPTICS_LOG`, `LARP_PAD_EFFECTS_LOG`, `LARP_PAD_SECONDS`,
   `LARP_SDL_PATH`, `LARP_SKIP_BINK`, `LARP_AUDIO_ASYNC`, `LARP_AUDIO_PRIORITY`, `LARP_XMA_HOLD_MS` and
   `LARP_XMA_REFILL` only affect controller, audio or Bink runtime behavior, not shader or pipeline descriptions. (#58)
+- Six CPU title-fix and diagnostic switches no longer change the pipeline cache identity: `LARP_CAR_DETAIL`,
+  `LARP_OBJECT_ROOM`, `LARP_SPARE_JOBS`, `LARP_STEADY_AREAS`, `LARP_PARACHUTE_GUARD` and `LARP_TRACE_FOV`
+  only patch the title's own code or write diagnostics; `LARP_VIGNETTE` stays hashed because it changes generated
+  shader code. (#60)
 
 **Docs**
 
@@ -42,29 +132,6 @@ Merged into `main` since 0.9.24; no release has been built from these yet.
 - README showcase refresh: animated banner, feature panels, GIF demos, hardware floor board and an **In the lab** status table covering unreleased work and open draft PRs. (#43)
 - README and guide infographics: centered showcase/buttons plus new setup, tuning, lab, CPU-fallback, benchmark, support and contributor diagrams across README and the player/developer docs. (#55)
 - PARITY.md records that all 21 `Package` licence paths in THIRD-PARTY-NOTICES.txt are present in the 0.9.24 package; Fermi/older-GPU and pre-SSE4.1 CPU status notes updated. (#53, #55)
-
-**Pending drafts — not merged, not in a release**
-
-- Legacy resource barriers for devices without enhanced barriers (draft PR #36): RX 580 reached the world with legacy
-  barrier translation; in testing and not merged.
-- CPU floor beyond AVX1 (draft PR #41): a baseline x86-64 engine (`vodka-v1.exe`), `--target core2` translation to
-  SSE4.1/SSSE3/SSE2 images for Core 2 and older CPUs, and launcher/loader selection. Native instruction tests and a
-  Bochs CPU-model smoke test pass; the in-game Core 2 run has not been done.
-- Launcher presets and hardware-aware Auto (draft PR #44): a Preset row with Auto (this PC), Potato (60 shown), Low,
-  Balanced, Quality, Ultra and Custom; `cargo test -p vice` passes and the built window was driven through its preset
-  and row-edit paths with Win32 messages. Not merged or tested in a release package.
-- FL 11_0 device creation fallback (draft PR #45): when `D3D12CreateDevice` at FL 12_0 fails, the host retries at
-  FL 11_0 before refusing; the Shader Model 6.6 and enhanced-barrier checks are unchanged. WARP tests pass; not yet run
-  on a Maxwell 1 card (GTX 750 Ti), and no compatibility claim is made.
-- High-end PC scaling (draft PRs #49, #50, #51): larger kept-mip, inflate and DStorage cache tiers plus an opt-in
-  `VICE_CONSOLE=series-x` test override (PR #49, with optional tuning notes in `docs/support.md`); engine worker scaling
-  on 16+ logical CPUs / 32 GiB+ RAM instead of the launcher's 4/4/2 pins (PR #50); and 1440p/2160p Auto resolution
-  suggestions clamped to the screen (PR #51, coordinated with PR #44's presets). Unit tests pass; GPU validation pending.
-  Not merged, not in a release.
-- XeSS frame generation at 3x and 4x on NVIDIA/AMD (draft PR #63): lifts Intel's 2x cap in memory on the bundled
-  `libxess_fg.dll` 1.3.1.78 build and paces the extra frames; launcher/settings text, F9 badge and docs updated.
-  Unit tests and byte-pattern checks pass; no live GPU run yet, and F10 changes still need a restart. Not merged,
-  not in a release.
 
 ## 0.9.24 (31 December 2026)
 

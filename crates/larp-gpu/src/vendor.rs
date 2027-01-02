@@ -1410,6 +1410,7 @@ mod tests {
                 "let card = card(Vendor::from(desc.VendorId), crate::host::on_wine(), &model)",
             ),
             ("drivercache.rs", "if crate::host::on_wine() {"),
+            ("strayed.rs", "if !off && !crate::host::on_wine() {"),
             (
                 "host.rs",
                 "fn driver_labels(vendor: u32, version: Option<u64>) -> (String, Option<String>) {",

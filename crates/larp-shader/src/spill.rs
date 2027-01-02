@@ -16,10 +16,42 @@
 //! spilled parameter like any other (the host binds user data by root slot
 //! and dword, not by register).
 
+use std::collections::HashSet;
+use std::hash::{BuildHasherDefault, Hasher};
+
 use crate::ShaderError;
 use crate::gfx10::{Fields, NULL, Operand};
 use crate::ir::{self, Program, Reg, Value};
 use crate::native::{HwStage, NativeProgram, StageIo};
+
+#[derive(Default)]
+struct Fx(u64);
+
+impl Hasher for Fx {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.0 = (self.0.rotate_left(5) ^ (i as u64)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+type Set<K> = HashSet<K, BuildHasherDefault<Fx>>;
 
 /// The user-data index of the table's first dword.
 const FIRST: u32 = 16;
@@ -135,7 +167,7 @@ pub fn user_data(p: &mut Program, native: &NativeProgram) -> usize {
     }
 
     // Values some instruction or phi reads.
-    let mut read_somewhere = std::collections::HashSet::new();
+    let mut read_somewhere: Set<Value> = Set::default();
     for block in &p.blocks {
         read_somewhere.extend(block.phis.iter().flat_map(|phi| phi.args.iter().copied()));
         read_somewhere.extend(block.insts.iter().flat_map(|i| i.reads.iter().map(|r| r.1)));
@@ -238,25 +270,23 @@ pub fn user_data(p: &mut Program, native: &NativeProgram) -> usize {
     }
     // The loads go, then what only formed the pointer (last first, so a
     // copy goes before what it copied).
-    let mut drop = gone.clone();
+    let mut drop: Set<(usize, usize)> = gone.iter().copied().collect();
+    let mut used: Set<Value> = Set::default();
     loop {
-        let read_somewhere = {
-            let mut used = std::collections::HashSet::new();
-            for (b, block) in p.blocks.iter().enumerate() {
-                used.extend(block.phis.iter().flat_map(|phi| phi.args.iter().copied()));
-                for (i, inst) in block.insts.iter().enumerate() {
-                    if !drop.contains(&(b, i)) {
-                        used.extend(inst.reads.iter().map(|r| r.1));
-                    }
+        used.clear();
+        for (b, block) in p.blocks.iter().enumerate() {
+            used.extend(block.phis.iter().flat_map(|phi| phi.args.iter().copied()));
+            for (i, inst) in block.insts.iter().enumerate() {
+                if !drop.contains(&(b, i)) {
+                    used.extend(inst.reads.iter().map(|r| r.1));
                 }
             }
-            used
-        };
+        }
         let before = drop.len();
         for &site in &forming {
             let inst = &p.blocks[site.0].insts[site.1];
-            if !drop.contains(&site) && inst.writes.iter().all(|w| !read_somewhere.contains(&w.1)) {
-                drop.push(site);
+            if !drop.contains(&site) && inst.writes.iter().all(|w| !used.contains(&w.1)) {
+                drop.insert(site);
             }
         }
         if drop.len() == before {
@@ -271,12 +301,12 @@ pub fn user_data(p: &mut Program, native: &NativeProgram) -> usize {
         });
     }
     // The pointer's registers are no inputs once nothing reads them.
-    let mut read = std::collections::HashSet::new();
+    used.clear();
     for block in &p.blocks {
-        read.extend(block.phis.iter().flat_map(|phi| phi.args.iter().copied()));
-        read.extend(block.insts.iter().flat_map(|i| i.reads.iter().map(|r| r.1)));
+        used.extend(block.phis.iter().flat_map(|phi| phi.args.iter().copied()));
+        used.extend(block.insts.iter().flat_map(|i| i.reads.iter().map(|r| r.1)));
     }
     p.inputs
-        .retain(|&(reg, v)| !matches!(reg, Reg::S(0 | 1)) || read.contains(&v));
+        .retain(|&(reg, v)| !matches!(reg, Reg::S(0 | 1)) || used.contains(&v));
     gone.len()
 }

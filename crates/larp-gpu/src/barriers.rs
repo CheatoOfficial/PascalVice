@@ -2329,6 +2329,262 @@ pub(crate) fn record_batches(list: &ID3D12GraphicsCommandList7, batches: &[Batch
 /// of and behind it ([`Read::twins`]). The list is told what the entries
 /// say of each texture (`HostList::stated`). Whether an entry orders
 /// execute-indirect after it.
+/// Opt-in diagnostic (`LARP_LOG_INDIRECT_BARRIERS=1`): is the indirect-argument
+/// barrier audit on? Off by default and checked before taking a list lock.
+pub(crate) fn indirect_audit_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_LOG_INDIRECT_BARRIERS").is_ok_and(|v| {
+            !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "0" | "off" | "false" | "no")
+        });
+        if on {
+            tracing::info!("indirect barrier audit: on (LARP_LOG_INDIRECT_BARRIERS)");
+        }
+        on
+    })
+}
+
+const AUDIT_SITES: usize = 32;
+
+#[derive(Clone, Copy)]
+pub(crate) struct AuditBarrier {
+    label: &'static str,
+    orders: bool,
+    sync: [u32; 2],
+    access: [u32; 2],
+    kept: u32,
+    dropped: [u32; 2],
+}
+
+impl Default for AuditBarrier {
+    fn default() -> Self {
+        Self {
+            label: "none",
+            orders: false,
+            sync: [0, 0],
+            access: [0, 0],
+            kept: 0,
+            dropped: [0, 0],
+        }
+    }
+}
+
+/// Per-list state for [`audit_indirect`]. `seq` orders barrier calls and compute
+/// dispatches; `write_seq > ordering_seq` means a compute dispatch happened
+/// after the last barrier that orders indirect arguments.
+#[derive(Default)]
+pub(crate) struct IndirectAudit {
+    list: u64,
+    seq: u64,
+    ordering_seq: u64,
+    write_seq: u64,
+    writer: &'static str,
+    last: AuditBarrier,
+    logged: Vec<(u32, u32, u32, u64)>,
+    suppressed: bool,
+}
+
+impl IndirectAudit {
+    fn sync_list(&mut self, id: u64) {
+        if self.list != id {
+            *self = Self {
+                list: id,
+                ..Self::default()
+            };
+        }
+    }
+
+    fn write(&mut self, id: u64, what: &'static str) {
+        self.sync_list(id);
+        self.seq += 1;
+        self.write_seq = self.seq;
+        self.writer = what;
+    }
+
+    fn barrier(&mut self, id: u64, barrier: AuditBarrier) {
+        self.sync_list(id);
+        self.seq += 1;
+        if barrier.orders {
+            self.ordering_seq = self.seq;
+        }
+        self.last = barrier;
+    }
+
+    /// `true` when `key` is a fresh site worth logging (`false` for a repeat
+    /// or after the site cap; `suppressed` marks the one summary line).
+    fn hazard(&mut self, id: u64, key: (u32, u32, u32, u64)) -> (bool, bool) {
+        self.sync_list(id);
+        if self.write_seq <= self.ordering_seq || self.logged.contains(&key) {
+            return (false, false);
+        }
+        if self.logged.len() >= AUDIT_SITES {
+            let first = !self.suppressed;
+            self.suppressed = true;
+            return (false, first);
+        }
+        self.logged.push(key);
+        (true, false)
+    }
+}
+
+pub(crate) fn audit_compute_write(list: &HostList, what: &'static str) {
+    if !indirect_audit_on() {
+        return;
+    }
+    list.indirect_audit().write(list.id(), what);
+}
+
+pub(crate) fn audit_legacy_uav_barrier(list: &HostList) {
+    if !indirect_audit_on() {
+        return;
+    }
+    list.indirect_audit().barrier(
+        list.id(),
+        AuditBarrier {
+            label: "legacy UAV barrier (buffer barrier)",
+            ..AuditBarrier::default()
+        },
+    );
+}
+
+pub(crate) fn audit_ordering_barrier(list: &HostList, label: &'static str, global: Global) {
+    if !indirect_audit_on() {
+        return;
+    }
+    list.indirect_audit().barrier(
+        list.id(),
+        AuditBarrier {
+            label,
+            orders: true,
+            sync: global.sync,
+            access: global.access,
+            ..AuditBarrier::default()
+        },
+    );
+}
+
+fn audit_title_barrier(list: &HostList, read: &Read) {
+    if !indirect_audit_on() {
+        return;
+    }
+    let kept = read.kept.len() as u32;
+    let dropped = read.dropped;
+    if kept == 0 && dropped == [0, 0] {
+        // Texture-only barrier call: no buffer or global entry.
+        return;
+    }
+    let f = read.kept.first().copied().unwrap_or(FULL);
+    let orders = read.orders_indirect || read.kept.iter().any(Global::orders_indirect);
+    let barrier = AuditBarrier {
+        label: "enhanced barrier group",
+        orders,
+        sync: f.sync,
+        access: f.access,
+        kept,
+        dropped,
+    };
+    list.indirect_audit().barrier(list.id(), barrier);
+}
+
+/// Called before an `ExecuteIndirect` is recorded on `list`; logs once per
+/// distinct `(kind, stride, max, arguments)` site when a compute dispatch has
+/// happened since the last barrier that orders indirect arguments.
+pub(crate) fn audit_indirect(list: &HostList, kind: u32, stride: u32, max: u32, arguments: u64, len: u64, offset: u64) {
+    if !indirect_audit_on() {
+        return;
+    }
+    let mut audit = list.indirect_audit();
+    let key = (kind, stride, max, arguments);
+    let (fresh, summary) = audit.hazard(list.id(), key);
+    if fresh {
+        let last = audit.last;
+        let writer = audit.writer;
+        tracing::warn!(
+            kind,
+            stride,
+            max,
+            arguments = format_args!("{arguments:#x}"),
+            len,
+            offset,
+            writer,
+            last_barrier = last.label,
+            last_barrier_orders_indirect = last.orders,
+            last_sync = format_args!("{:#x} > {:#x}", last.sync[0], last.sync[1]),
+            last_access = format_args!("{:#x} > {:#x}", last.access[0], last.access[1]),
+            last_entries = last.kept,
+            last_dropped = format_args!("{} > {}", last.dropped[0], last.dropped[1]),
+            sites = audit.logged.len(),
+            "indirect barrier audit: ExecuteIndirect after {writer} with no indirect-ordering barrier since; last barrier: {}",
+            last.label
+        );
+    } else if summary {
+        let sites = audit.logged.len();
+        tracing::warn!(
+            sites,
+            "indirect barrier audit: more than {AUDIT_SITES} indirect sites need attention; further lines suppressed"
+        );
+    }
+}
+
+#[cfg(test)]
+mod indirect_audit_tests {
+    use super::*;
+
+    fn ordering(label: &'static str) -> AuditBarrier {
+        AuditBarrier {
+            label,
+            orders: true,
+            sync: [SYNC_COMPUTE_SHADING, SYNC_EXECUTE_INDIRECT],
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_INDIRECT_ARGUMENT],
+            ..AuditBarrier::default()
+        }
+    }
+
+    fn not_ordering(label: &'static str) -> AuditBarrier {
+        AuditBarrier {
+            label,
+            orders: false,
+            sync: [SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING],
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_UNORDERED_ACCESS],
+            ..AuditBarrier::default()
+        }
+    }
+
+    #[test]
+    fn indirect_audit_flags_compute_until_an_indirect_ordering_barrier() {
+        let mut audit = IndirectAudit::default();
+        audit.write(1, "compute dispatch");
+        assert_eq!(audit.hazard(1, (2, 12, 1, 0x1000)), (true, false));
+        assert_eq!(audit.hazard(1, (2, 12, 1, 0x1000)), (false, false));
+
+        audit.barrier(1, not_ordering("UAV"));
+        assert_eq!(audit.hazard(1, (0, 16, 1, 0x2000)), (true, false));
+
+        audit.barrier(1, ordering("enhanced"));
+        assert_eq!(audit.hazard(1, (0, 16, 1, 0x3000)), (false, false));
+
+        audit.write(1, "indirect compute dispatch");
+        assert!(audit.hazard(1, (0, 16, 1, 0x3000)).0);
+    }
+
+    #[test]
+    fn indirect_audit_resets_with_list_id_and_caps_logged_sites() {
+        let mut audit = IndirectAudit::default();
+        audit.write(1, "compute dispatch");
+        for i in 0..AUDIT_SITES {
+            assert!(audit.hazard(1, (0, 16, 1, i as u64)).0);
+        }
+        assert_eq!(audit.hazard(1, (0, 16, 1, 999)), (false, true));
+        assert_eq!(audit.hazard(1, (0, 16, 1, 1000)), (false, false));
+        assert!(audit.suppressed);
+
+        let mut fresh = IndirectAudit::default();
+        fresh.write(2, "compute dispatch");
+        assert!(fresh.hazard(2, (0, 16, 1, 0)).0);
+        assert_eq!(fresh.logged.len(), 1);
+    }
+}
+
 pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bool {
     thread_local! {
         static READ: std::cell::RefCell<Read> = Default::default();
@@ -2336,6 +2592,7 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
     READ.with_borrow_mut(|read| {
         self::read(count, groups, read);
         read.prepare_for_list(list.compute);
+        audit_title_barrier(list, &read);
         #[cfg(feature = "diagnostics")]
         list.note_op(|| {
             let recorded = if read.kept.is_empty() && read.textures.is_empty() {
@@ -2433,6 +2690,7 @@ pub(crate) fn title_transition(list: &HostList, resource: usize, subresource: u3
 pub(crate) fn sync_wait(list: &HostList) {
     #[cfg(feature = "diagnostics")]
     crate::passes::by(stats::SITE_SYNC);
+    audit_ordering_barrier(list, "pipeline sync ALL/COMMON > ALL/COMMON", FULL);
     list.note_barriers(&[FULL], &[]);
     list.bump_indirect_epoch();
     if coalesce_list_barriers() {

@@ -1,7 +1,7 @@
 //! For tests that have a card, or Windows' software renderer, do something off
 //! screen: a device of their own, one list at a time, and its time.
 
-use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+use windows::Win32::Graphics::Direct3D::{D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_12_0};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory4};
@@ -32,8 +32,10 @@ impl Card {
                 layer.unwrap().EnableDebugLayer();
             }
             let mut device: Option<ID3D12Device> = None;
-            D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device)?;
-            let device = device.unwrap();
+            if D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device).is_err() {
+                D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, &mut device)?;
+            }
+            let device = device.ok_or_else(windows::core::Error::empty)?;
             Ok(Card {
                 queue: device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default())?,
                 allocator: device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?,

@@ -1728,9 +1728,23 @@ fn cadence_due(previous: Option<Instant>, entered: Instant, step: Duration) -> I
     paced.clamp(entered + floor, ideal + step / 2)
 }
 
+/// `LARP_FG_UNFOCUSED=1` lets frame generation run while the game window is
+/// not foreground. Off by default: a background window normally spends
+/// nothing on generated pictures. For benchmarks and recordings that must
+/// not take focus away from the user.
+fn fg_unfocused_asked(value: Option<&str>) -> bool {
+    value.is_some_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "0" | "off" | "false" | "no"))
+}
+
+fn foreground_ignored() -> bool {
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| fg_unfocused_asked(std::env::var("LARP_FG_UNFOCUSED").ok().as_deref()))
+}
+
 fn focused_window(swap_chain: &IDXGISwapChain3) -> bool {
-    if cfg!(test) {
-        // (A test's window takes no focus.)
+    if cfg!(test) || foreground_ignored() {
+        // (A test's window takes no focus; LARP_FG_UNFOCUSED=1 allows a
+        // background window for validation runs that never take focus.)
         return true;
     }
     // SAFETY: query the live chain and compare window handles without taking focus.
@@ -1739,6 +1753,21 @@ fn focused_window(swap_chain: &IDXGISwapChain3) -> bool {
             let fg = windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
             fg.0.is_null() || fg == hwnd
         })
+    }
+}
+
+#[cfg(test)]
+mod foreground_tests {
+    use super::fg_unfocused_asked;
+
+    #[test]
+    fn fg_unfocused_switch_defaults_off_and_takes_explicit_yes() {
+        for off in [None, Some(""), Some("0"), Some("off"), Some("false"), Some("no"), Some("  OFF ")] {
+            assert!(!fg_unfocused_asked(off), "{off:?}");
+        }
+        for on in [Some("1"), Some("on"), Some("true"), Some("yes"), Some(" TRUE ")] {
+            assert!(fg_unfocused_asked(on), "{on:?}");
+        }
     }
 }
 
@@ -2705,9 +2734,8 @@ pub(crate) fn present(
             let mut drawn = Vec::new();
             for plane in over {
                 let access = if into.is_some() { crate::barriers::ACCESS_SHADER_RESOURCE } else { crate::barriers::ACCESS_COPY_SOURCE };
-                let (there, from) = crate::barriers::bracket(plane.0, access);
-                read.extend(there);
-                if into.is_some() { &mut drawn } else { &mut unread }.extend(from);
+                let dst = if into.is_some() { &mut drawn } else { &mut unread };
+                crate::barriers::append_bracket(plane.0, access, &mut read, dst);
             }
             crate::barriers::record_textures(list, &read);
             list.ResourceBarrier(&[transition(&pictures.kept, PICTURE_REST, D3D12_RESOURCE_STATE_COPY_DEST)]);

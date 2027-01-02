@@ -607,16 +607,28 @@ impl Front {
             return;
         }
         self.has_work |= !is_pure_state_op(op);
+        let blob_words: usize = blobs.iter().map(|b| b.len().div_ceil(8)).sum();
+        self.words.reserve(1 + args.len() + blob_words);
         let at = self.words.len();
         self.words.push(0);
         self.words.extend_from_slice(args);
         for blob in blobs {
+            let words = blob.len().div_ceil(8);
+            if words == 0 {
+                continue;
+            }
             let from = self.words.len();
-            self.words.resize(from + blob.len().div_ceil(8), 0);
-            // SAFETY: the words just made hold the bytes; plain data.
+            // SAFETY: `self.words` has reserved capacity for all blobs, `u64` is plain data,
+            // any trailing partial word is zeroed before `copy_nonoverlapping` writes `blob.len()`
+            // bytes, so all `words` `u64` elements are fully initialized before `set_len`.
             unsafe {
-                std::ptr::copy_nonoverlapping(blob.as_ptr(), self.words.as_mut_ptr().add(from).cast(), blob.len())
-            };
+                let dst = self.words.as_mut_ptr().add(from);
+                if blob.len() % 8 != 0 {
+                    dst.add(words - 1).write(0);
+                }
+                std::ptr::copy_nonoverlapping(blob.as_ptr(), dst.cast::<u8>(), blob.len());
+                self.words.set_len(from + words);
+            }
         }
         let len = (self.words.len() - at - 1) as u64;
         self.words[at] = op | len << 16;

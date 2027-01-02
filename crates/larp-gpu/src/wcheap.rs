@@ -1533,14 +1533,25 @@ pub(crate) mod check {
         CHANGED.fetch_add(1, Relaxed);
         let Some((len, bind, chain)) = registry().get(&memory).map(|b| (b.len, b.bind, b.chain)) else { return };
         now(memory);
-        static SAID: std::sync::Mutex<Vec<[u64; crate::writers::DEPTH]>> = std::sync::Mutex::new(Vec::new());
-        let first = {
+        static SAID_FULL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let first = if SAID_FULL.load(Relaxed) {
+            false
+        } else {
+            static SAID: std::sync::Mutex<Vec<[u64; crate::writers::DEPTH]>> = std::sync::Mutex::new(Vec::new());
             let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
-            let first = !said.contains(&chain);
-            if first {
-                said.push(chain);
+            if said.len() >= 16 {
+                SAID_FULL.store(true, Relaxed);
+                false
+            } else {
+                let first = !said.contains(&chain);
+                if first {
+                    said.push(chain);
+                    if said.len() >= 16 {
+                        SAID_FULL.store(true, Relaxed);
+                    }
+                }
+                first
             }
-            first
         };
         if first {
             tracing::warn!(

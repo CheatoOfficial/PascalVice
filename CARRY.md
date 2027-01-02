@@ -11,13 +11,13 @@ Each change comes in its own pull request with its own switch, names its author 
 | 1 | Both halves of a console wave wait equally often (`LARP_EVEN_WAITS`); lamp shadow memory in order (`LARP_LAMP_SHADOW_FENCE`) | PascalVODKA 0.9.17 (`bfa2e591`), adapted from Coroq 1.5.1, GPL-3.0-or-later | Adapted to this base on a maintainer branch. Not yet run in the game. It gave no visible change on 0.9.17. |
 | 2 | Launcher defaults that F10 can still change; a VSync row | Requested in [#1](https://github.com/CheatoOfficial/PascalVice/issues/1) | To do. |
 | 3 | Limit on the light that dust and other see-through particles receive | deVIant-2 0.4.6, DanShag, [`0871080a`](https://github.com/DanShag/deVIant-2/commit/0871080a04ed244fd18d46c1577dd4b3d691f801), GPL-3.0 | First choice for the glowing specks indoors, which we can reproduce. Not ported. Our `LARP_AMBIENT_AIR` limits a different light volume and did not remove them. |
-| 4 | Phone brightness in daylight | deVIant-2 0.4.6, [`73131f82`](https://github.com/DanShag/deVIant-2/commit/73131f8261d5) | To do, apart from item 3. Needs day, indoor and night checks: earlier phone changes broke one while fixing another. |
 | 6 | Mesh programs run as native vertex shaders, so that fewer draws take the emulated indirect path | deVIant-2 0.4.5 and later | To study, against the `0x887A0006` hang. Our hang reports stop in that path. deVIant-2 reports five hours without a hang on a GTX 1070; that does not prove a fix. Large. |
 
 ## Done
 
 | # | Change | From | Where |
 | --- | --- | --- | --- |
+| 4 | Phone brightness in daylight (`LARP_PHONE_FLOOR=1`) | deVIant-2 0.4.6, [`73131f82`](https://github.com/DanShag/deVIant-2/commit/73131f8261d5) | [#64](https://github.com/CheatoOfficial/PascalVice/pull/64); off by default, day/indoor/night checks with it on still to do. |
 | 5 | Keys F7, F8 and F9 left to mods (`LARP_RESERVE_F7`, `_F8`, `_F9`) | PascalVODKA 0.9.17 | [#37](https://github.com/CheatoOfficial/PascalVice/pull/37); off by default, not yet run with FasterMP. |
 
 ## Waiting for a reason

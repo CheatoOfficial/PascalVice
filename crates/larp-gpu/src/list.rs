@@ -397,11 +397,14 @@ const INDIRECT_HOT_MIN: u64 = 64 << 10;
 static IDLE_INDIRECT_BYTES: [std::sync::atomic::AtomicU64; 2] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
+fn idle_indirect_cap_for(env_mb: Option<u64>, tight: bool) -> u64 {
+    env_mb.unwrap_or(if tight { 16 } else { 32 }).saturating_mul(1 << 20)
+}
+
 fn idle_indirect_cap() -> u64 {
     static MB: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
-    MB.get_or_init(|| std::env::var("LARP_IDLE_INDIRECT_CAP_MB").ok()?.trim().parse().ok())
-        .unwrap_or_else(|| if crate::cardmem::tight_budget() { 16 } else { 32 })
-        .saturating_mul(1 << 20)
+    let env_mb = *MB.get_or_init(|| std::env::var("LARP_IDLE_INDIRECT_CAP_MB").ok()?.trim().parse().ok());
+    idle_indirect_cap_for(env_mb, crate::cardmem::tight_budget())
 }
 
 fn over_indirect_cap(retained: u64, bytes: u64, cap: u64) -> bool {
@@ -464,10 +467,19 @@ const SPARE_STATES_MOST: usize = 128;
 /// state taken new there grew its vectors and maps again in every
 /// recording. At most [`SPARE_STATES_MOST`] of them.
 static SPARE_STATES: std::sync::Mutex<Vec<Box<crate::draw::State>>> = std::sync::Mutex::new(Vec::new());
+// Hint for empty/full fast paths; pop and push still check under SPARE_STATES.
+static SPARE_STATES_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// A cleared draw state ([`SPARE_STATES`]), or a new one.
 fn spare_state() -> Box<crate::draw::State> {
-    let spare = SPARE_STATES.lock().unwrap_or_else(|e| e.into_inner()).pop();
+    let spare = if SPARE_STATES_COUNT.load(std::sync::atomic::Ordering::Acquire) == 0 {
+        None
+    } else {
+        let mut guard = SPARE_STATES.lock().unwrap_or_else(|e| e.into_inner());
+        let state = guard.pop();
+        SPARE_STATES_COUNT.store(guard.len(), std::sync::atomic::Ordering::Release);
+        state
+    };
     spare.unwrap_or_else(|| {
         // A default state is not yet a cleared one (`pending_replay`).
         let mut state = Box::<crate::draw::State>::default();
@@ -478,9 +490,13 @@ fn spare_state() -> Box<crate::draw::State> {
 
 /// Keeps a state already cleared for [`spare_state`], up to the pool's limit.
 fn keep_spare_state(state: Box<crate::draw::State>) {
+    if SPARE_STATES_COUNT.load(std::sync::atomic::Ordering::Acquire) >= SPARE_STATES_MOST {
+        return;
+    }
     let mut spare = SPARE_STATES.lock().unwrap_or_else(|e| e.into_inner());
     if spare.len() < SPARE_STATES_MOST {
         spare.push(state);
+        SPARE_STATES_COUNT.store(spare.len(), std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -623,6 +639,18 @@ fn idle_list_sheds_oversized_indirect_off_lock_and_retains_64kib_hot() {
     }
 }
 
+#[test]
+fn idle_indirect_cap_preserves_env_and_tight_budget_clamping() {
+    assert_eq!(idle_indirect_cap_for(None, false), 32 << 20);
+    assert_eq!(idle_indirect_cap_for(None, true), 16 << 20);
+    assert_eq!(idle_indirect_cap_for(Some(8), false), 8 << 20);
+    assert_eq!(idle_indirect_cap_for(Some(24), true), 24 << 20);
+    assert_eq!(idle_indirect_cap_for(Some(0), true), 0);
+    assert!(over_indirect_cap(16 << 20, 128 << 10, idle_indirect_cap_for(None, true)));
+    assert!(!over_indirect_cap(16 << 20, 128 << 10, idle_indirect_cap_for(None, false)));
+    assert!(!over_indirect_cap(16 << 20, INDIRECT_HOT_MIN, idle_indirect_cap_for(None, true)));
+}
+
 impl Drop for HostLease {
     fn drop(&mut self) {
         let ran = *self.ran.get_mut();
@@ -633,6 +661,10 @@ impl Drop for HostLease {
         }
         let Some(host) = self.host.take() else { return };
         if IDLE_FULL.load(std::sync::atomic::Ordering::Acquire) {
+            if let Some((buffer, freed)) = host.take_oversized_indirect(INDIRECT_HOT_MIN) {
+                crate::host::release_later(vec![buffer], freed);
+                crate::host::bind_trimmed(freed);
+            }
             #[cfg(feature = "diagnostics")]
             crate::copystat::add(crate::copystat::C::HostListsOver, 1);
             return;
@@ -647,7 +679,7 @@ impl Drop for HostLease {
         let cap = if indirect > INDIRECT_HOT_MIN { idle_indirect_cap() } else { 0 };
         let (mut idle, excess) = idle_for_return(&IDLE, pool, indirect, cap, || {
             if let Some((buffer, freed)) = host.take_oversized_indirect(INDIRECT_HOT_MIN) {
-                drop(buffer);
+                crate::host::release_later(vec![buffer], freed);
                 crate::host::bind_trimmed(freed);
             }
         });
@@ -663,6 +695,11 @@ impl Drop for HostLease {
                 IDLE_FULL.store(true, std::sync::atomic::Ordering::Release);
             }
         } else {
+            drop(idle);
+            if let Some((buffer, freed)) = host.take_oversized_indirect(INDIRECT_HOT_MIN) {
+                crate::host::release_later(vec![buffer], freed);
+                crate::host::bind_trimmed(freed);
+            }
             #[cfg(feature = "diagnostics")]
             crate::copystat::add(crate::copystat::C::HostListsOver, 1);
         }
@@ -1482,9 +1519,13 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
             host.extend(barriers.iter().filter_map(|b| host_barrier(list, b)));
             // Buffers have host copies, not resources the barrier can name:
             // a barrier on one waits for every shader write before it.
-            if barriers.iter().any(|b| {
+            let buffer_barrier = barriers.iter().any(|b| {
                 b.kind != 1 && !b.first.is_null() && crate::resource::buffer_bytes(b.first).is_some()
-            }) {
+            });
+            if buffer_barrier || barriers.iter().any(|b| b.kind == 2) {
+                crate::barriers::audit_legacy_uav_barrier(list);
+            }
+            if buffer_barrier {
                 host.push(UAV_BARRIER);
                 #[cfg(feature = "diagnostics")]
                 crate::copystat::add(crate::copystat::C::WaitsForBuffers, 1);

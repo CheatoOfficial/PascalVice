@@ -86,7 +86,7 @@ fn field_shader_compiles() {
 }
 
 fn nvidia_device() -> windows::core::Result<ID3D12Device> {
-    use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+    use windows::Win32::Graphics::Direct3D::{D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_12_0};
     use windows::Win32::Graphics::Dxgi::*;
 
     // SAFETY: DXGI supplies live adapters. Create a standalone device without
@@ -104,7 +104,9 @@ fn nvidia_device() -> windows::core::Result<ID3D12Device> {
             let name = String::from_utf16_lossy(&desc.Description);
             eprintln!("distortion test on {}", name.trim_end_matches('\0'));
             let mut device = None;
-            D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device)?;
+            if D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device).is_err() {
+                D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, &mut device)?;
+            }
             return device.ok_or_else(windows::core::Error::empty);
         }
     }

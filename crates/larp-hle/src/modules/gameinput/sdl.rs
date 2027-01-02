@@ -43,9 +43,11 @@ use super::{
 /// The thread's period. XInput is read at each poll (`super::POLL`, 8 ms);
 /// a snapshot is at most this much older than SDL's state when a poll
 /// reads it.
-const TICK: Duration = Duration::from_millis(1);
+const TICK: Duration = Duration::from_millis(4);
 /// The period while no pad is open: only a pad coming is looked for then.
 const IDLE_TICK: Duration = Duration::from_millis(16);
+/// How often `plug()` scans `SDL_GetGamepads` when no disconnect forces it.
+const PLUG_INTERVAL: Duration = Duration::from_millis(200);
 /// How long the hub's start waits for SDL to start before it gives up on it.
 const START_WAIT: Duration = Duration::from_secs(10);
 /// SDL runs a rumble for a duration; the title, as XInput, sets a speed
@@ -385,9 +387,34 @@ struct Pad {
     id: u32,
     gamepad: Gamepad,
     name: String,
+    is_playstation: bool,
     raw: Raw,
     /// The speeds being held, and when they were last sent.
     rumble: Option<(Motors, Instant)>,
+}
+
+impl Pad {
+    fn new(id: u32, gamepad: Gamepad, name: String, raw: Raw) -> Self {
+        let is_playstation = is_playstation_name(&name);
+        Self {
+            id,
+            gamepad,
+            name,
+            is_playstation,
+            raw,
+            rumble: None,
+        }
+    }
+
+    fn snapshot(&self, changes: u32) -> Snapshot {
+        Snapshot {
+            id: self.id,
+            state: self.raw.state(),
+            down: self.raw.down(),
+            changes,
+            is_playstation: self.is_playstation,
+        }
+    }
 }
 
 /// A pad's state as SDL gives it: our button bits, the axes.
@@ -448,6 +475,26 @@ impl Raw {
     }
 }
 
+/// Throttle `SDL_GetGamepads` scans to [`PLUG_INTERVAL`] except on the
+/// initial scan or when `force` requests an immediate rescan.
+#[derive(Default)]
+struct PlugThrottle {
+    last_scan: Option<Instant>,
+}
+
+impl PlugThrottle {
+    fn should_scan(&mut self, now: Instant, force: bool) -> bool {
+        let due = force
+            || self
+                .last_scan
+                .is_none_or(|last| now.saturating_duration_since(last) >= PLUG_INTERVAL);
+        if due {
+            self.last_scan = Some(now);
+        }
+        due
+    }
+}
+
 /// What the thread keeps across ticks.
 struct Thread<'a> {
     api: Api,
@@ -460,6 +507,7 @@ struct Thread<'a> {
     refused: Vec<u32>,
     /// SDL refused a rumble (said once).
     rumble_refused: bool,
+    plug_throttle: PlugThrottle,
 }
 
 fn period<T>(pads: &[Option<T>]) -> Duration {
@@ -483,6 +531,7 @@ fn run(ready: SyncSender<Result<String, String>>, shared: &Shared) {
         changes: [0; PADS],
         refused: Vec::new(),
         rumble_refused: false,
+        plug_throttle: PlugThrottle::default(),
     };
     // The first poll sees the pads there are.
     thread.tick();
@@ -501,9 +550,19 @@ impl Thread<'_> {
         pump();
         // SAFETY: SDL's call, on its thread.
         unsafe { (self.api.update_gamepads)() };
-        self.plug();
+        if self.plug_due(Instant::now()) {
+            self.plug();
+        }
         self.read();
         self.rumble();
+    }
+
+    fn plug_due(&mut self, now: Instant) -> bool {
+        let any_disconnected = self.pads.iter().flatten().any(|pad| {
+            // SAFETY: an open gamepad.
+            !unsafe { (self.api.gamepad_connected)(pad.gamepad) }
+        });
+        self.plug_throttle.should_scan(now, any_disconnected)
     }
 
     /// Closes the pads that went, opens those that came.
@@ -546,24 +605,18 @@ impl Thread<'_> {
             }
             // SAFETY: an open gamepad; its name or null.
             let name = unsafe { text((self.api.get_gamepad_name)(gamepad)) };
-            let is_playstation = is_playstation_name(&name);
-            tracing::info!(slot, is_playstation, "host pads: connected: {name}");
             let raw = Raw::read(&self.api, gamepad);
-            self.pads[slot] = Some(Pad {
-                id,
-                gamepad,
-                name,
-                raw,
-                rumble: None,
-            });
+            let pad = Pad::new(id, gamepad, name, raw);
+            tracing::info!(
+                slot,
+                is_playstation = pad.is_playstation,
+                "host pads: connected: {}",
+                pad.name
+            );
             self.changes[slot] = self.changes[slot].wrapping_add(1);
-            lock(&self.shared.pads)[slot] = Some(Snapshot {
-                id,
-                state: raw.state(),
-                down: raw.down(),
-                changes: self.changes[slot],
-                is_playstation,
-            });
+            let snapshot = pad.snapshot(self.changes[slot]);
+            self.pads[slot] = Some(pad);
+            lock(&self.shared.pads)[slot] = Some(snapshot);
         }
     }
 
@@ -578,13 +631,7 @@ impl Thread<'_> {
             if raw != pad.raw {
                 pad.raw = raw;
                 self.changes[slot] = self.changes[slot].wrapping_add(1);
-                changed[slot] = Some(Snapshot {
-                    id: pad.id,
-                    state: raw.state(),
-                    down: raw.down(),
-                    changes: self.changes[slot],
-                    is_playstation: is_playstation_name(&pad.name),
-                });
+                changed[slot] = Some(pad.snapshot(self.changes[slot]));
             }
         }
         if changed.iter().any(Option::is_some) {
@@ -714,5 +761,73 @@ mod tests {
         // Guide (5), Misc1 (15), Paddles (16..=19), Misc2+ (21..=25).
         assert_eq!(buttons_from(|b| matches!(b, 5 | 15..=19 | 21..=25)), 0);
         assert_eq!(buttons_from(|b| b == 0 || b == 6 || b == 20), A | MENU | VIEW);
+    }
+
+    #[test]
+    fn active_tick_is_4ms_half_of_gameinput_poll() {
+        assert_eq!(TICK, Duration::from_millis(4));
+        assert!(TICK < super::super::POLL);
+    }
+
+    #[test]
+    fn pad_caches_is_playstation_at_creation_and_reuses_it_in_snapshot() {
+        let ps_names = [
+            "DualSense Wireless Controller",
+            "DualShock 4",
+            "Sony Interactive Entertainment PS5 Controller",
+            "PS4 Gamepad",
+            "PlayStation Controller",
+        ];
+        for (idx, name) in ps_names.into_iter().enumerate() {
+            let mut pad = Pad::new(
+                idx as u32 + 1,
+                std::ptr::null_mut(),
+                name.into(),
+                Raw::default(),
+            );
+            assert!(pad.is_playstation, "{name}");
+            assert!(pad.snapshot(1).is_playstation, "{name}");
+
+            // Mutate `name` to verify `snapshot()` reads the cached bool rather than re-scanning `name`.
+            pad.name = "Xbox Series X Controller".into();
+            pad.raw.buttons = A;
+            let snap = pad.snapshot(2);
+            assert!(snap.is_playstation);
+            assert_eq!(snap.changes, 2);
+            assert_eq!(snap.state.buttons, A);
+        }
+
+        let xbox = Pad::new(
+            10,
+            std::ptr::null_mut(),
+            "Xbox Wireless Controller".into(),
+            Raw::default(),
+        );
+        assert!(!xbox.is_playstation);
+        assert!(!xbox.snapshot(1).is_playstation);
+    }
+
+    #[test]
+    fn plug_throttle_scans_initially_and_every_200ms_or_on_force() {
+        let mut throttle = PlugThrottle::default();
+        let t0 = Instant::now();
+
+        // Initial scan runs immediately.
+        assert!(throttle.should_scan(t0, false));
+
+        // Ticks inside the 200 ms window are throttled.
+        assert!(!throttle.should_scan(t0 + Duration::from_millis(4), false));
+        assert!(!throttle.should_scan(t0 + Duration::from_millis(199), false));
+
+        // At 200 ms the scan runs and resets the window.
+        let t1 = t0 + PLUG_INTERVAL;
+        assert!(throttle.should_scan(t1, false));
+        assert!(!throttle.should_scan(t1 + Duration::from_millis(50), false));
+
+        // A forced rescan (e.g. disconnect) fires immediately and resets the cooldown.
+        let t_force = t1 + Duration::from_millis(50);
+        assert!(throttle.should_scan(t_force, true));
+        assert!(!throttle.should_scan(t_force + Duration::from_millis(199), false));
+        assert!(throttle.should_scan(t_force + PLUG_INTERVAL, false));
     }
 }

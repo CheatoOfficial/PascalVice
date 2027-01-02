@@ -16,7 +16,8 @@
 use std::ffi::{CStr, c_char, c_void};
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use windows_sys::Win32::Globalization::{CP_ACP, MultiByteToWideChar};
 use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
@@ -39,17 +40,33 @@ pub(crate) use host;
 
 /// Mounted drives: upper-case letter and host root (UTF-16, no trailing
 /// separator except at a drive root, no NUL).
-static DRIVES: Mutex<Vec<(u16, Vec<u16>)>> = Mutex::new(Vec::new());
+static DRIVES: RwLock<Vec<(u16, Vec<u16>)>> = RwLock::new(Vec::new());
 
-fn drives() -> MutexGuard<'static, Vec<(u16, Vec<u16>)>> {
-    DRIVES.lock().unwrap_or_else(|e| e.into_inner())
+/// Bitmask of mounted virtual drive letters (`1 << (upper_ascii - b'A')`).
+///
+/// Updated with `Release` only after `DRIVES` contains the mount entry and
+/// read with `Acquire` in [`translate`] so unmounted host paths skip locking
+/// `DRIVES` altogether.
+static MOUNTED_MASK: AtomicU32 = AtomicU32::new(0);
+
+#[inline]
+const fn drive_bit(upper_ascii: u8) -> u32 {
+    1u32 << (upper_ascii - b'A')
+}
+
+fn drives_read() -> RwLockReadGuard<'static, Vec<(u16, Vec<u16>)>> {
+    DRIVES.read().unwrap_or_else(|e| e.into_inner())
+}
+
+fn drives_write() -> RwLockWriteGuard<'static, Vec<(u16, Vec<u16>)>> {
+    DRIVES.write().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Gives the host folder `root` a drive letter (the same one if it already
 /// has one): the highest letter neither the host nor another mount uses.
 pub fn mount(root: &Path) -> Option<char> {
     let wide = root_wide(root);
-    let mut drives = drives();
+    let mut drives = drives_write();
     if let Some(&(letter, _)) = drives.iter().find(|(_, r)| *r == wide) {
         return char::from_u32(letter.into());
     }
@@ -60,6 +77,7 @@ pub fn mount(root: &Path) -> Option<char> {
     })?;
     tracing::debug!(drive = %char::from(letter), root = %root.display(), "virtual drive: mounted");
     drives.push((letter.into(), wide));
+    MOUNTED_MASK.fetch_or(drive_bit(letter), Ordering::Release);
     Some(letter.into())
 }
 
@@ -77,9 +95,11 @@ pub fn mount_at(letter: char, root: &Path) {
     // SAFETY: no arguments.
     let hides_host_drive = unsafe { GetLogicalDrives() } >> index & 1 != 0;
     tracing::debug!(drive = %letter, root = %root.display(), hides_host_drive, "virtual drive: mounted");
-    let mut drives = drives();
+    let wide = root_wide(root);
+    let mut drives = drives_write();
     drives.retain(|(l, _)| u32::from(*l) != u32::from(letter));
-    drives.push((letter as u16, root_wide(root)));
+    drives.push((letter as u16, wide));
+    MOUNTED_MASK.fetch_or(1u32 << index, Ordering::Release);
 }
 
 /// `root` as UTF-16, absolute, without trailing separators (a drive root
@@ -149,8 +169,12 @@ pub(crate) fn translate(path: &[u16]) -> Option<Vec<u16>> {
         return None;
     }
     let letter = u8::try_from(letter).ok().filter(u8::is_ascii_alphabetic)?;
-    let letter = u16::from(letter.to_ascii_uppercase());
-    let drives = drives();
+    let letter = letter.to_ascii_uppercase();
+    if MOUNTED_MASK.load(Ordering::Acquire) & drive_bit(letter) == 0 {
+        return None;
+    }
+    let letter = u16::from(letter);
+    let drives = drives_read();
     let (_, root) = drives.iter().find(|(l, _)| *l == letter)?;
     Some(mounted_path(prefix, root, &rest[2..]))
 }
@@ -896,5 +920,123 @@ mod tests {
         let name = "a".repeat(LONG - 1 - r"D:\dir/".len());
         check_path(r"D:\", &[], &format!("dir/{name}"), &format!(r"D:\dir\{name}"));
         check_path(r"D:\", &[], &format!(r"\dir/{name}"), &format!(r"\\?\D:\dir\{name}"));
+    }
+
+    fn utf16(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
+    }
+
+    fn utf16_nul(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain([0]).collect()
+    }
+
+    #[test]
+    fn unmounted_host_paths_skip_locking_drives() {
+        // Hold the write lock on the current thread: any attempt by
+        // `translate` to lock `DRIVES` for reading would deadlock here.
+        let _guard = drives_write();
+        assert_eq!(MOUNTED_MASK.load(Ordering::Acquire) & drive_bit(b'C'), 0);
+
+        for path in [
+            r"C:\Windows\System32\kernel32.dll",
+            r"c:\users\player\save.dat",
+            r"C:",
+            r"\\?\C:\Windows\System32\kernel32.dll",
+            r"\\?\c:\users\player\save.dat",
+            r"\\server\share\file.bin",
+            r"\\?\UNC\server\share\file.bin",
+            r"relative\path\file.bin",
+            "",
+        ] {
+            assert_eq!(translate(&utf16(path)), None, "path: {path}");
+        }
+        drop(_guard);
+
+        let host_wide = utf16_nul(r"C:\Windows\System32\kernel32.dll");
+        assert_eq!(wide(host_wide.as_ptr()).ptr(), host_wide.as_ptr());
+
+        let verbatim_host_wide = utf16_nul(r"\\?\C:\Windows\System32\kernel32.dll");
+        assert_eq!(
+            wide(verbatim_host_wide.as_ptr()).ptr(),
+            verbatim_host_wide.as_ptr()
+        );
+    }
+
+    #[test]
+    fn mounted_virtual_drive_translates_case_and_verbatim_prefixes() {
+        mount_at('Q', Path::new(r"D:\virtual_q_root"));
+        assert_ne!(MOUNTED_MASK.load(Ordering::Acquire) & drive_bit(b'Q'), 0);
+
+        for (input, expected) in [
+            (r"Q:\data\file.bin", r"D:\virtual_q_root\data\file.bin"),
+            (r"q:\data\file.bin", r"D:\virtual_q_root\data\file.bin"),
+            (r"Q:/data/file.bin", r"D:\virtual_q_root\data\file.bin"),
+            (r"q:/data/file.bin", r"D:\virtual_q_root\data\file.bin"),
+            (r"Q:", r"D:\virtual_q_root\"),
+            (r"q:", r"D:\virtual_q_root\"),
+            (
+                r"\\?\Q:\data\file.bin",
+                r"\\?\D:\virtual_q_root\data\file.bin",
+            ),
+            (
+                r"\\?\q:\data\file.bin",
+                r"\\?\D:\virtual_q_root\data\file.bin",
+            ),
+            (r"\\?\Q:", r"\\?\D:\virtual_q_root\"),
+        ] {
+            let actual = translate(&utf16(input)).expect(input);
+            assert_eq!(
+                String::from_utf16(&actual).unwrap(),
+                format!("{expected}\0"),
+                "input: {input}"
+            );
+        }
+
+        let input_wide = utf16_nul(r"q:\data\file.bin");
+        let resolved = wide(input_wide.as_ptr());
+        assert_ne!(resolved.ptr(), input_wide.as_ptr());
+        assert_eq!(
+            resolved.1.as_deref(),
+            Some(utf16_nul(r"D:\virtual_q_root\data\file.bin").as_slice())
+        );
+
+        let verbatim_input_wide = utf16_nul(r"\\?\q:\data\file.bin");
+        let resolved_verbatim = wide(verbatim_input_wide.as_ptr());
+        assert_ne!(resolved_verbatim.ptr(), verbatim_input_wide.as_ptr());
+        assert_eq!(
+            resolved_verbatim.1.as_deref(),
+            Some(utf16_nul(r"\\?\D:\virtual_q_root\data\file.bin").as_slice())
+        );
+    }
+
+    #[test]
+    fn mount_sets_bitmask_and_supports_concurrent_lookups() {
+        let letter = mount(Path::new(r"D:\virtual_auto_mount")).expect("free drive letter");
+        let upper = letter.to_ascii_uppercase() as u8;
+        let lower = letter.to_ascii_lowercase();
+        assert_ne!(MOUNTED_MASK.load(Ordering::Acquire) & drive_bit(upper), 0);
+
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    for p in [
+                        format!(r"{letter}:\dir\asset.rpf"),
+                        format!(r"{lower}:\dir\asset.rpf"),
+                    ] {
+                        let out = translate(&utf16(&p)).expect(&p);
+                        assert_eq!(
+                            String::from_utf16(&out).unwrap(),
+                            "D:\\virtual_auto_mount\\dir\\asset.rpf\0"
+                        );
+                    }
+                    let verbatim = translate(&utf16(&format!(r"\\?\{lower}:\dir\asset.rpf")))
+                        .expect("verbatim");
+                    assert_eq!(
+                        String::from_utf16(&verbatim).unwrap(),
+                        "\\\\?\\D:\\virtual_auto_mount\\dir\\asset.rpf\0"
+                    );
+                });
+            }
+        });
     }
 }

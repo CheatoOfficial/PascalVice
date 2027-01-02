@@ -87,6 +87,20 @@ const SWITCHES: [(&str, &str); 31] = [
     ("LARP_STREAM_SCORE", "1"),
 ];
 
+/// Worker pins that are kept on small PCs and left to the engine on big ones.
+const FIXED_WORKER_SWITCHES: [&str; 3] = [
+    "LARP_PIPELINE_WORKERS",
+    "LARP_PRELOAD_THREADS",
+    "LARP_IN_WORLD_PIPELINE_WORKERS",
+];
+
+/// On 16+ logical processors and >= 32 GiB RAM the engine's own worker plan
+/// scales with the machine (up to 24 startup/hold and 3 in-world pipeline
+/// workers on 32 threads / 256 GiB), so the small-PC pins are left out.
+fn use_fixed_worker_switches(logical: usize, ram_gib: Option<u64>) -> bool {
+    !(logical >= 16 && ram_gib.is_some_and(|gb| gb >= 32))
+}
+
 /// The section of the engine's settings that has all the rows the launcher
 /// suggests a value for.
 const ROWS_IN: &str = "[picture]";
@@ -371,9 +385,19 @@ impl Folders {
 
     /// The baseline, the answers and the player's own lines, each switch once.
     fn switches(&self, choices: &Choices) -> Vec<(String, String)> {
+        self.switches_for(
+            choices,
+            std::thread::available_parallelism().map_or(1, |n| n.get()),
+            crate::system::ram_gib(),
+        )
+    }
+
+    fn switches_for(&self, choices: &Choices, logical: usize, ram_gib: Option<u64>) -> Vec<(String, String)> {
+        let fixed_workers = use_fixed_worker_switches(logical, ram_gib);
         let mut all: Vec<(String, String)> = Vec::new();
         let given = SWITCHES
             .into_iter()
+            .filter(|(name, _)| fixed_workers || !FIXED_WORKER_SWITCHES.contains(name))
             .map(|(k, v)| (k.to_owned(), v.to_owned()))
             .chain(choices.switches().into_iter().map(|(k, v)| (k.to_owned(), v)))
             .chain(choices.extras.iter().cloned());
@@ -872,5 +896,42 @@ mod tests {
         assert_ne!(fingerprint(&long), fingerprint(&other));
         assert_ne!(fingerprint(b""), fingerprint(b"\0"));
         assert_ne!(fingerprint(&[0; 8]), fingerprint(&[0; 16]));
+    }
+
+    #[test]
+    fn high_core_memory_pcs_use_the_engines_worker_scaling() {
+        let at = Folders {
+            root: r"C:\BudgetVice".into(),
+        };
+        let c = choices();
+        let fixed = |logical: usize, ram: Option<u64>| -> HashMap<String, String> {
+            at.switches_for(&c, logical, ram).into_iter().collect()
+        };
+        for (logical, ram) in [(8, Some(4)), (15, Some(64)), (32, Some(31)), (16, None)] {
+            let map = fixed(logical, ram);
+            assert_eq!(map["LARP_PIPELINE_WORKERS"], "4");
+            assert_eq!(map["LARP_PRELOAD_THREADS"], "4");
+            assert_eq!(map["LARP_IN_WORLD_PIPELINE_WORKERS"], "2");
+        }
+        for (logical, ram) in [(16, 32), (32, 32), (24, 64), (32, 256)] {
+            let map = fixed(logical, Some(ram));
+            for key in FIXED_WORKER_SWITCHES {
+                assert!(!map.contains_key(key), "{logical}/{ram} kept {key}");
+            }
+        }
+        // A player's own line still wins on a big PC.
+        let mut own = choices();
+        own.extras = vec![("LARP_PIPELINE_WORKERS".into(), "24".into())];
+        let map: HashMap<_, _> = at.switches_for(&own, 32, Some(256)).into_iter().collect();
+        assert_eq!(map["LARP_PIPELINE_WORKERS"], "24");
+    }
+
+    #[test]
+    fn use_fixed_worker_switches_needs_both_many_threads_and_ram() {
+        assert!(use_fixed_worker_switches(15, Some(256)));
+        assert!(use_fixed_worker_switches(32, Some(31)));
+        assert!(use_fixed_worker_switches(16, None));
+        assert!(!use_fixed_worker_switches(16, Some(32)));
+        assert!(!use_fixed_worker_switches(32, Some(256)));
     }
 }

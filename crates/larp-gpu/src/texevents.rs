@@ -5184,7 +5184,11 @@ fn feed_made(
             add(counts.bytes + kind, f.total);
             // Queued before the host copy is said fed: a list that finds it
             // fed is submitted after this upload's drain.
-            lock(&OBJECT_UPLOADS).push(ObjectUpload { host: host.clone(), buffer, copies });
+            {
+                let mut uploads = lock(&OBJECT_UPLOADS);
+                uploads.push(ObjectUpload { host: host.clone(), buffer, copies });
+                OBJECT_UPLOADS_PENDING.store(true, std::sync::atomic::Ordering::Release);
+            }
             fed.push((resource, host));
         }
     });
@@ -5418,13 +5422,20 @@ fn fed_check(resource: crate::object::This) {
 // Object events already own their staged bytes. Their publication and
 // drain do not need the registry upload queue or its arena lock.
 static OBJECT_UPLOADS: Mutex<Vec<ObjectUpload>> = Mutex::new(Vec::new());
+static OBJECT_UPLOADS_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The uploads into title texture objects' host copies that wait (`Host::
 /// object_send`, ahead of the submission's lists: their copy takes each
 /// texture from the layouts the lists submitted so far left it in and
 /// back).
 pub(crate) fn take_objects() -> Vec<ObjectUpload> {
-    std::mem::take(&mut *lock(&OBJECT_UPLOADS))
+    if !OBJECT_UPLOADS_PENDING.load(std::sync::atomic::Ordering::Acquire) {
+        return Vec::new();
+    }
+    let mut uploads = lock(&OBJECT_UPLOADS);
+    let taken = std::mem::take(&mut *uploads);
+    OBJECT_UPLOADS_PENDING.store(false, std::sync::atomic::Ordering::Release);
+    taken
 }
 
 /// An upload a drain records.

@@ -39,7 +39,7 @@
 use std::ffi::{CStr, c_char, c_void};
 use std::sync::{Mutex, OnceLock};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 use windows::Win32::Graphics::Direct3D12::{ID3D12Device, ID3D12GraphicsCommandList, ID3D12Resource};
 use windows::Win32::Graphics::Dxgi::IDXGIFactory2;
@@ -1009,18 +1009,41 @@ fn viewport() -> Viewport {
     Viewport { base: Base::new(Guid(0x171b6435, 0x9b3c, 0x4fc8, [0x99, 0x94, 0xfb, 0xe5, 0x25, 0x69, 0xaa, 0xa4]), 1), value: 0 }
 }
 
-/// Results other than success, said once each per call.
-fn said(call: &'static str, result: i32) {
-    use std::sync::Mutex;
-    static SAID: Mutex<Vec<(&str, i32)>> = Mutex::new(Vec::new());
-    if result == 0 {
-        return;
+const SAID_CAP: usize = 16;
+
+fn said_in(
+    full: &AtomicBool,
+    seen: &Mutex<Vec<(&'static str, i32)>>,
+    call: &'static str,
+    result: i32,
+    log: impl FnOnce(&'static str, i32),
+) -> bool {
+    if result == 0 || full.load(Relaxed) {
+        return false;
     }
-    let mut seen = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    let mut seen = seen.lock().unwrap_or_else(|e| e.into_inner());
+    if seen.len() >= SAID_CAP {
+        full.store(true, Relaxed);
+        return false;
+    }
     if !seen.contains(&(call, result)) {
         seen.push((call, result));
-        tracing::warn!(result, "Streamline: {call} did not succeed (sl_result.h; said once per result)");
+        if seen.len() >= SAID_CAP {
+            full.store(true, Relaxed);
+        }
+        log(call, result);
+        return true;
     }
+    false
+}
+
+/// Results other than success, said once each per call.
+fn said(call: &'static str, result: i32) {
+    static SAID_FULL: AtomicBool = AtomicBool::new(false);
+    static SAID: Mutex<Vec<(&str, i32)>> = Mutex::new(Vec::new());
+    said_in(&SAID_FULL, &SAID, call, result, |call, result| {
+        tracing::warn!(result, "Streamline: {call} did not succeed (sl_result.h; said once per result)");
+    });
 }
 
 fn parse_markers_opt(value: Option<&str>) -> bool {
@@ -1571,5 +1594,25 @@ mod tests {
     fn dlssg_rearm_fails_without_streamline() {
         assert!(super::api().is_none());
         assert_eq!(super::dlssg_rearm(2), None);
+    }
+
+    #[test]
+    fn said_logs_distinct_errors_up_to_cap_then_skips_mutex() {
+        use std::sync::atomic::AtomicBool;
+        let full = AtomicBool::new(false);
+        let seen = super::Mutex::new(Vec::new());
+        let mut logged = Vec::new();
+        // Success (0) never logs or consumes capacity.
+        assert!(!super::said_in(&full, &seen, "slReflexSleep", 0, |c, r| logged.push((c, r))));
+        for code in 1..=(super::SAID_CAP as i32) {
+            assert!(super::said_in(&full, &seen, "slReflexSleep", code, |c, r| logged.push((c, r))));
+            assert!(!super::said_in(&full, &seen, "slReflexSleep", code, |c, r| logged.push((c, r))));
+        }
+        assert_eq!(logged.len(), super::SAID_CAP);
+        assert!(full.load(super::Relaxed));
+        // Holding the mutex proves post-saturation calls skip locking it.
+        let _guard = seen.lock().unwrap();
+        assert!(!super::said_in(&full, &seen, "slDLSSGSetOptions", 99, |c, r| logged.push((c, r))));
+        assert_eq!(logged.len(), super::SAID_CAP);
     }
 }

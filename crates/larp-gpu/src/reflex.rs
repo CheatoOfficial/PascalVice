@@ -1016,10 +1016,30 @@ impl Watch {
 /// ([`CpuBound`]), 0 for none. It says nothing in any other generation, so a
 /// verdict stored late, after the mode changed, has no effect.
 static CPU_BOUND: AtomicU64 = AtomicU64::new(0);
+/// Current [`Stamp::generation`] published by [`Frames::given`] so lock-free
+/// readers like [`cpu_bound`] can validate [`CPU_BOUND`] against mode changes.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// Whether `verdict` ([`CPU_BOUND`]) is of `generation`.
 const fn cpu_bound_in(verdict: u64, generation: u64) -> bool {
     generation != 0 && verdict == generation
+}
+
+/// Whether the processor currently limits the frame rate in the active
+/// Reflex generation.
+pub(crate) fn cpu_bound() -> bool {
+    cpu_bound_in(CPU_BOUND.load(Relaxed), GENERATION.load(Relaxed))
+}
+
+#[cfg(test)]
+pub(crate) fn set_cpu_bound_for_test(bound: bool) {
+    if bound {
+        let generation = GENERATION.load(Relaxed).max(1);
+        GENERATION.store(generation, Relaxed);
+        CPU_BOUND.store(generation, Relaxed);
+    } else {
+        CPU_BOUND.store(0, Relaxed);
+    }
 }
 
 /// Whether [`CpuBound`] has a say in the sleep: with the mode on, through
@@ -1049,7 +1069,8 @@ pub(crate) fn frame_load(load: Load) {
     CPU_BOUND.store(if change == Change::Begins { watch.generation } else { 0 }, Relaxed);
     // Now, not at the next tick: a busy card has its low latency mode back
     // for the frames already on their way.
-    let (_, sleeps) = pace_now(api, own_tick_hold_active());
+    let own = own_tick_hold_active();
+    let (_, sleeps, warn_refusal) = pace_now_checked(api, own, true);
     let reading = watch.reading;
     let present_us = watch.bound.present_us();
     let need = watch.bound.need;
@@ -1069,13 +1090,23 @@ pub(crate) fn frame_load(load: Load) {
             next = need,
             "Reflex: low latency mode resumed, the driver's sleep is back before each game tick"
         ),
-        _ => tracing::warn!(
+        (Change::Ends(why), false) if own => tracing::info!(
+            ?why,
+            ?reading,
+            present_us,
+            gpu_wait_us = load.gpu_wait_us,
+            paced_us = load.paced_us,
+            next = need,
+            "Reflex: low latency mode kept paused while tick hold paces before each game tick"
+        ),
+        _ if warn_refusal => tracing::warn!(
             ?change,
             sleeps,
             ?reading,
             present_us,
-            "Reflex: the driver refused the low latency mode transition, retrying next tick"
+            "Reflex: the driver refused the low latency mode transition, backing off retries"
         ),
+        _ => {}
     }
 }
 
@@ -1329,6 +1360,65 @@ type Frame = (u64, bool);
 /// post, a heap flip, a tick's sleep) neither carries a number from the
 /// earlier activation into the new one nor marks an end whose start the
 /// driver did not see in the same activation.
+const REFUSAL_BACKOFF_MAX: u32 = 256;
+
+/// Bounded exponential tick backoff for `SetSleepMode` refusals and their
+/// `WARN` log, resetting immediately when the mode changes or a transition
+/// succeeds.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct RefusalBackoff {
+    target: Option<(bool, bool)>,
+    wait: u32,
+    next_wait: u32,
+    warn_wait: u32,
+    warn_next: u32,
+}
+
+impl RefusalBackoff {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn should_try(&mut self, target: (bool, bool)) -> bool {
+        if self.target != Some(target) {
+            self.reset();
+            return true;
+        }
+        if self.wait > 0 {
+            self.wait -= 1;
+            return false;
+        }
+        true
+    }
+
+    fn record_refusal(&mut self, target: (bool, bool)) {
+        if self.target != Some(target) {
+            self.reset();
+            self.target = Some(target);
+        }
+        self.wait = self.next_wait;
+        self.next_wait = if self.next_wait == 0 {
+            1
+        } else {
+            (self.next_wait * 2).min(REFUSAL_BACKOFF_MAX)
+        };
+    }
+
+    fn take_warn(&mut self, target: (bool, bool)) -> bool {
+        if self.target != Some(target) {
+            self.reset();
+            self.target = Some(target);
+        }
+        if self.warn_wait > 0 {
+            self.warn_wait -= 1;
+            return false;
+        }
+        self.warn_wait = if self.warn_next == 0 { 1 } else { self.warn_next };
+        self.warn_next = (self.warn_wait * 2).min(REFUSAL_BACKOFF_MAX);
+        true
+    }
+}
+
 #[derive(Default)]
 struct Frames {
     /// Whether the driver has the mode on, as [`ACTIVE`] (which is read
@@ -1340,6 +1430,8 @@ struct Frames {
     /// The driver's low latency mode is off for now, with the mode still on
     /// for everything else ([`Frames::pace`]).
     paused: bool,
+    /// Bounded backoff for driver refusals in [`Frames::pace`].
+    refusal: RefusalBackoff,
     /// Open simulation, consumed by the first heap flip or by tick return.
     tick: Option<u64>,
     /// The frame the update thread has built and the render thread has not
@@ -1373,7 +1465,9 @@ impl Frames {
     fn given(&mut self, last: u64) {
         self.stamp.generation += 1;
         self.stamp.since = last;
+        GENERATION.store(self.stamp.generation, Relaxed);
         self.paused = false;
+        self.refusal.reset();
     }
 
     /// Whether ticks sleep through NVAPI now ([`should_sleep`]), with the
@@ -1383,20 +1477,45 @@ impl Frames {
     /// led here go on. `verdict` is [`CPU_BOUND`]'s, read under this lock so
     /// that a thread with an older one cannot undo a newer.
     ///
-    /// A call the driver refused is made again at the next tick. Until then
+    /// A call the driver refused backs off exponentially across ticks and
+    /// resets immediately when the mode changes or succeeds. Until it succeeds,
     /// the sleep goes by the mode the driver really has.
     fn pace(&mut self, api: &Api, boost: bool, policy: CpuSleep, verdict: u64, held: bool, own: bool) -> bool {
+        self.pace_checked(api, boost, policy, verdict, held, own, false).0
+    }
+
+    fn pace_checked(
+        &mut self,
+        api: &Api,
+        boost: bool,
+        policy: CpuSleep,
+        verdict: u64,
+        held: bool,
+        own: bool,
+        report_warn: bool,
+    ) -> (bool, bool) {
         // With the layer's own tick hold (`crate::tickhold`) pacing, the driver does not sleep.
         let sleeps = !own && should_sleep(policy, cpu_bound_in(verdict, self.stamp.generation), held);
+        let mut warn = false;
         if self.active && sleeps == self.paused {
             let give_boost = (sleeps || own) && boost;
-            if api.give_mode(sleeps, give_boost) == 0 || (!sleeps && give_boost && api.give_mode(false, false) == 0) {
-                self.paused = !sleeps;
-            } else {
-                REFUSED.fetch_add(1, Relaxed);
+            let target = (sleeps, give_boost);
+            if self.refusal.should_try(target) {
+                if api.give_mode(sleeps, give_boost) == 0 || (!sleeps && give_boost && api.give_mode(false, false) == 0) {
+                    self.paused = !sleeps;
+                    self.refusal.reset();
+                } else {
+                    REFUSED.fetch_add(1, Relaxed);
+                    self.refusal.record_refusal(target);
+                }
             }
+            if report_warn && sleeps == self.paused {
+                warn = self.refusal.take_warn(target);
+            }
+        } else if self.active {
+            self.refusal.reset();
         }
-        !self.paused
+        (!self.paused, warn)
     }
 
     /// The activation a tick about to sleep belongs to, `None` with the
@@ -1700,12 +1819,17 @@ fn mark(api: Backend, frame: u64, kind: Kind) {
 /// [`Frames::pace`] as things stand: the activation, `None` with the mode
 /// off, and whether its ticks sleep.
 fn pace_now(api: &Api, own: bool) -> (Option<u64>, bool) {
+    let (activation, sleeps, _) = pace_now_checked(api, own, false);
+    (activation, sleeps)
+}
+
+fn pace_now_checked(api: &Api, own: bool, report_warn: bool) -> (Option<u64>, bool, bool) {
     let held = sleep_held();
     let mut frames = frames();
     // [`give`] changes it under this lock.
     let boost = GIVEN.load(Relaxed) == Mode::Boost as u8;
-    let sleeps = frames.pace(api, boost, cpu_sleep_policy(), CPU_BOUND.load(Relaxed), held, own);
-    (frames.tick_activation(), sleeps)
+    let (sleeps, warn) = frames.pace_checked(api, boost, cpu_sleep_policy(), CPU_BOUND.load(Relaxed), held, own, report_warn);
+    (frames.tick_activation(), sleeps, warn)
 }
 
 /// Whether the layer's own GPU-paced tick hold (`crate::tickhold`, `LARP_TICK_HOLD`)
@@ -3530,5 +3654,79 @@ mod tests {
         assert_eq!(hold.next(), 14_000);
         hold.begun(17_000);
         assert_eq!(hold.next(), 18_000, "the least room less a little");
+    }
+
+    #[test]
+    fn cpu_bound_helper_tracks_active_generation() {
+        let prev_gen = GENERATION.load(Relaxed);
+        let prev_cpu = CPU_BOUND.load(Relaxed);
+
+        GENERATION.store(0, Relaxed);
+        CPU_BOUND.store(0, Relaxed);
+        assert!(!cpu_bound());
+
+        GENERATION.store(3, Relaxed);
+        CPU_BOUND.store(2, Relaxed);
+        assert!(!cpu_bound());
+
+        CPU_BOUND.store(3, Relaxed);
+        assert!(cpu_bound());
+
+        // Mode change increments generation -> stale CPU_BOUND stops applying immediately.
+        GENERATION.store(4, Relaxed);
+        assert!(!cpu_bound());
+
+        set_cpu_bound_for_test(true);
+        assert!(cpu_bound());
+        set_cpu_bound_for_test(false);
+        assert!(!cpu_bound());
+
+        GENERATION.store(prev_gen, Relaxed);
+        CPU_BOUND.store(prev_cpu, Relaxed);
+    }
+
+    #[test]
+    fn set_sleep_mode_refusal_backs_off_and_resets_on_mode_change_or_success() {
+        let mut s = Paced::on(false);
+        s.verdict = s.f.stamp.generation;
+        MODE_STATUS.set(-3);
+
+        // Consecutive refusals back off retries exponentially (0, 1, 2, 4, ... capped at 256).
+        let mut attempts = Vec::new();
+        let mut warns = Vec::new();
+        for tick in 0..40 {
+            let (sleeps, warn) = s.f.pace_checked(&told(), s.boost, CpuSleep::Auto, s.verdict, false, false, true);
+            assert!(sleeps, "driver stayed unpaused on refusal at tick {tick}");
+            if !MODES.take().is_empty() {
+                attempts.push(tick);
+            }
+            if warn {
+                warns.push(tick);
+            }
+        }
+        // Attempts at ticks 0, 1 (wait=0), 3 (wait=1), 6 (wait=2), 11 (wait=4), 20 (wait=8), 37 (wait=16).
+        assert_eq!(attempts, [0, 1, 3, 6, 11, 20, 37]);
+        // Warnings rate-limited exponentially (ticks 0, 2, 5, 10, 19, 36).
+        assert_eq!(warns, [0, 2, 5, 10, 19, 36]);
+
+        // Verify cap at REFUSAL_BACKOFF_MAX.
+        let mut backoff = RefusalBackoff::default();
+        for _ in 0..20 {
+            backoff.record_refusal((false, false));
+        }
+        assert_eq!(backoff.wait, REFUSAL_BACKOFF_MAX);
+        assert_eq!(backoff.next_wait, REFUSAL_BACKOFF_MAX);
+
+        // Mode change (Frames::given) resets backoff immediately so the next tick retries right away.
+        s.f.given(s.last);
+        s.verdict = s.f.stamp.generation;
+        assert!(s.f.pace_checked(&told(), s.boost, CpuSleep::Auto, s.verdict, false, false, true).0);
+        assert_eq!(MODES.take(), [(0, 0)]);
+
+        // Success also resets backoff immediately.
+        MODE_STATUS.set(0);
+        assert!(!s.pace(CpuSleep::Auto, false));
+        assert_eq!(MODES.take(), [(0, 0)]);
+        assert_eq!(s.f.refusal, RefusalBackoff::default());
     }
 }

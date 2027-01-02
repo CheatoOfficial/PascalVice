@@ -258,10 +258,21 @@ pub(crate) fn before_indirect<'a>(
     let Some(program) = drain_before(list, last, hashes, most.max(1)) else {
         return;
     };
+    static SAID_FULL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if SAID_FULL.load(Relaxed) {
+        return;
+    }
     static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
     let Ok(mut said) = SAID.lock() else { return };
-    if said.len() < 16 && !said.iter().any(|s| s == program) {
+    if said.len() >= 16 {
+        SAID_FULL.store(true, Relaxed);
+        return;
+    }
+    if !said.iter().any(|s| s == program) {
         said.push(program.to_owned());
+        if said.len() >= 16 {
+            SAID_FULL.store(true, Relaxed);
+        }
         tracing::info!(
             program,
             most_in_one_execution = most,

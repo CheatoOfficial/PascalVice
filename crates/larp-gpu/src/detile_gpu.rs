@@ -1003,7 +1003,7 @@ mod tests {
     fn gpu_matches_cpu_detile_byte_for_byte() {
         use windows::core::Interface;
         use windows::Win32::Foundation::CloseHandle;
-        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+        use windows::Win32::Graphics::Direct3D::{D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_12_0};
         use windows::Win32::Graphics::Dxgi::Common::{
             DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_BC3_UNORM, DXGI_FORMAT_BC4_UNORM,
             DXGI_FORMAT_BC5_UNORM, DXGI_FORMAT_BC6H_UF16, DXGI_FORMAT_BC7_UNORM, DXGI_SAMPLE_DESC,
@@ -1017,7 +1017,9 @@ mod tests {
             let debug: ID3D12Debug = debug.expect("D3D12 debug layer");
             debug.EnableDebugLayer();
             let mut device = None;
-            D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device).expect("D3D12 device");
+            if D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device).is_err() {
+                D3D12CreateDevice(None, D3D_FEATURE_LEVEL_11_0, &mut device).expect("D3D12 device");
+            }
             let device: ID3D12Device = device.expect("D3D12 device");
             let messages: ID3D12InfoQueue = device.cast().expect("debug messages");
             messages.ClearStoredMessages();

@@ -331,7 +331,7 @@ fn load() -> Result<Api, String> {
     let xell = open("libxell.dll")?;
     let fg = open("libxess_fg.dll")?;
     // Before any context is made: lift Intel's cap on the known 1.3.1.78 build so 3x and 4x can be asked.
-    if asked() > 0 && crate::xeunlock::enabled() {
+    if asked() > 2 && crate::xeunlock::enabled() {
         const UNLOCK_TO: u32 = 3;
         match crate::xeunlock::apply(fg, UNLOCK_TO) {
             Ok(build) => {

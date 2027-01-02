@@ -30,8 +30,11 @@
 //! Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
 //! EXPRESS OR IMPLIED.
 
-use std::sync::LazyLock;
+use std::any::Any;
+use std::collections::VecDeque;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 
 /// A swizzle mode, by its hardware number (addrlib's `ADDR_SW_*` order).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -818,6 +821,20 @@ impl Layout {
         row_pitch: usize,
         depth_pitch: usize,
     ) -> Result<(), Error> {
+        self.walk_inner::<DETILE>(src, dst, mip, slice, row_pitch, depth_pitch, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn walk_inner<const DETILE: bool>(
+        &self,
+        src: &[u8],
+        dst: &mut [u8],
+        mip: u32,
+        slice: u32,
+        row_pitch: usize,
+        depth_pitch: usize,
+        allow_parallel: bool,
+    ) -> Result<(), Error> {
         let m = self.mips.get(mip as usize).ok_or(Error::Invalid)?;
         let depth = m.depth;
         let first = if self.desc.dimension == Dimension::Tex3d {
@@ -886,45 +903,29 @@ impl Layout {
             return Ok(());
         }
 
-        let table = self.table.ok_or(Error::Unsupported)?.0;
+        let _table = self.table.ok_or(Error::Unsupported)?.0;
         let block_log2 = self.alignment.trailing_zeros();
         let block_bytes = self.alignment as usize;
 
         // Process one macro-tile at a time so each block stays hot in L1/L2
         // cache, bounds are checked once per block, and adjacent rows sharing
         // a 64-byte cache line are copied together in a single pass.
-        let bw = self.block[0] as usize;
         let bh = self.block[1] as usize;
-        let blocks_per_row = (m.pitch >> self.block_log2[0]) as usize;
         let tile_rows = (m.height as usize).div_ceil(bh);
-        let tile_cols = (m.width as usize).div_ceil(bw);
+        let tile_cols = (m.width as usize).div_ceil(self.block[0] as usize);
 
-        // One row of macro-tiles (`by`) of slice `z`, into or out of `dst`,
-        // whose first byte is linear offset `dst_at` (0: all of it).
-        let tile_row = |src: &[u8], dst: &mut [u8], dst_at: usize, z: u32, by: usize| {
-            let (s, inner) = self.split(first + z);
-            let base = (u64::from(s) * self.slice_size + m.offset) as usize;
-            let z_off = table.axes[2][inner as usize] as usize;
-            let linear_z = z as usize * depth_pitch;
-            let y0 = by * bh;
-            let tile_h = (m.height as usize - y0).min(bh);
-            let tile_row_base = base + ((by * blocks_per_row) << block_log2);
-            for bx in 0..tile_cols {
-                let x0 = bx * bw;
-                let tile_w = (m.width as usize - x0).min(bw);
-                let block_start = tile_row_base + (bx << block_log2);
-                let lin_base = linear_z + y0 * row_pitch + x0 * n - dst_at;
-                let block = BlockCopy {
-                    block_start,
-                    block_bytes,
-                    lin_base,
-                    row_pitch,
-                    elem_bytes: n,
-                    z_off,
-                    table,
-                };
-                copy_block::<DETILE>(src, dst, &block, tile_w, tile_h, block_log2);
-            }
+        let ctx = DetileCtx {
+            layout: self,
+            src_ptr: src.as_ptr(),
+            src_len: src.len(),
+            mip,
+            first,
+            row_pitch,
+            depth_pitch,
+            tile_rows,
+            tile_cols,
+            block_log2,
+            block_bytes,
         };
 
         // Multi-threaded row-band detile for large (>= 16 MiB) mips (`larpcity/larp#3635`).
@@ -933,7 +934,7 @@ impl Layout {
         let unit_at = |u: usize| (u / tile_rows) * depth_pitch + (u % tile_rows) * bh * row_pitch;
         let total = depth as usize * m.height as usize * bytes;
         // The pitch checks above guarantee that consecutive slices do not overlap.
-        let wanted = if DETILE && units >= 8 && total >= PARALLEL_MIN_BYTES {
+        let wanted = if allow_parallel && DETILE && units >= 8 && total >= PARALLEL_MIN_BYTES {
             std::thread::available_parallelism()
                 .map_or(1, |n| n.get())
                 .min(4)
@@ -945,38 +946,53 @@ impl Layout {
         let helpers = Helpers::take(&DETILE_HELPERS_BUSY, wanted.saturating_sub(1));
         let workers = 1 + helpers.0;
         if workers <= 1 {
-            for u in 0..units {
-                tile_row(src, dst, 0, (u / tile_rows) as u32, u % tile_rows);
-            }
+            ctx.run_band::<DETILE>(dst, 0, 0, units);
             return Ok(());
         }
         let per_band = units.div_ceil(workers);
         let end = need;
-        let tile_row = &tile_row;
-        std::thread::scope(|scope| {
-            let mut rest = &mut dst[..end];
-            let mut at = 0usize;
-            let mut u0 = 0usize;
-            while u0 < units {
-                let u1 = (u0 + per_band).min(units);
-                let band_end = if u1 < units { unit_at(u1) } else { end };
-                let (band, tail) = std::mem::take(&mut rest).split_at_mut(band_end - at);
-                rest = tail;
-                let band_start = at;
-                at = band_end;
-                let mut run = move || {
-                    for u in u0..u1 {
-                        tile_row(src, band, band_start, (u / tile_rows) as u32, u % tile_rows);
-                    }
-                };
-                if u1 < units {
-                    scope.spawn(run);
-                } else {
-                    run();
-                }
-                u0 = u1;
+        // Declare `batch` after `helpers` so on unwind `guard` waits for all workers
+        // before `batch` and `helpers` are dropped.
+        let batch = BatchState::new(0);
+        let mut tasks: [Option<DetileTask>; DETILE_HELPERS] = [None, None, None];
+        let mut task_count = 0usize;
+        let mut inline: Option<(&mut [u8], usize, usize, usize)> = None;
+        let mut rest = &mut dst[..end];
+        let mut at = 0usize;
+        let mut u0 = 0usize;
+        while u0 < units {
+            let u1 = (u0 + per_band).min(units);
+            let band_end = if u1 < units { unit_at(u1) } else { end };
+            let (band, tail) = std::mem::take(&mut rest).split_at_mut(band_end - at);
+            rest = tail;
+            let band_start = at;
+            at = band_end;
+            if u1 < units {
+                debug_assert!(task_count < DETILE_HELPERS);
+                tasks[task_count] = Some(DetileTask {
+                    ctx: &ctx,
+                    band_ptr: band.as_mut_ptr(),
+                    band_len: band.len(),
+                    band_start,
+                    u0,
+                    u1,
+                    batch: &batch,
+                    #[cfg(test)]
+                    test_panic: false,
+                });
+                task_count += 1;
+            } else {
+                inline = Some((band, band_start, u0, u1));
             }
-        });
+            u0 = u1;
+        }
+        batch.set_remaining(task_count);
+        let guard = BatchGuard::new(&batch);
+        DETILE_POOL.dispatch(&mut tasks[..task_count]);
+        if let Some((band, band_start, u0, u1)) = inline {
+            ctx.run_band::<true>(band, band_start, u0, u1);
+        }
+        guard.finish();
         drop(helpers);
         Ok(())
     }
@@ -985,6 +1001,271 @@ impl Layout {
 /// Process-wide budget of helper threads across concurrent large detiles.
 const DETILE_HELPERS: usize = 3;
 static DETILE_HELPERS_BUSY: AtomicUsize = AtomicUsize::new(0);
+static DETILE_POOL: LazyLock<DetilePool> = LazyLock::new(DetilePool::new);
+
+struct DetileCtx {
+    layout: *const Layout,
+    src_ptr: *const u8,
+    src_len: usize,
+    mip: u32,
+    first: u32,
+    row_pitch: usize,
+    depth_pitch: usize,
+    tile_rows: usize,
+    tile_cols: usize,
+    block_log2: u32,
+    block_bytes: usize,
+}
+
+impl DetileCtx {
+    fn run_band<const DETILE: bool>(
+        &self,
+        band: &mut [u8],
+        band_start: usize,
+        u0: usize,
+        u1: usize,
+    ) {
+        // SAFETY: `self.layout` and `(self.src_ptr, self.src_len)` remain valid for the
+        // duration of `Layout::walk_inner`, which waits for all workers via `BatchGuard`.
+        let layout = unsafe { &*self.layout };
+        let src = unsafe { std::slice::from_raw_parts(self.src_ptr, self.src_len) };
+        let m = &layout.mips[self.mip as usize];
+        let table = layout.table.expect("addressable tiled layout").0;
+        let bw = layout.block[0] as usize;
+        let bh = layout.block[1] as usize;
+        let n = layout.desc.element_bytes as usize;
+        let blocks_per_row = (m.pitch >> layout.block_log2[0]) as usize;
+
+        for u in u0..u1 {
+            let z = (u / self.tile_rows) as u32;
+            let by = u % self.tile_rows;
+            let (s, inner) = layout.split(self.first + z);
+            let base = (u64::from(s) * layout.slice_size + m.offset) as usize;
+            let z_off = table.axes[2][inner as usize] as usize;
+            let linear_z = z as usize * self.depth_pitch;
+            let y0 = by * bh;
+            let tile_h = (m.height as usize - y0).min(bh);
+            let tile_row_base = base + ((by * blocks_per_row) << self.block_log2);
+            for bx in 0..self.tile_cols {
+                let x0 = bx * bw;
+                let tile_w = (m.width as usize - x0).min(bw);
+                let block_start = tile_row_base + (bx << self.block_log2);
+                let lin_base = linear_z + y0 * self.row_pitch + x0 * n - band_start;
+                let block = BlockCopy {
+                    block_start,
+                    block_bytes: self.block_bytes,
+                    lin_base,
+                    row_pitch: self.row_pitch,
+                    elem_bytes: n,
+                    z_off,
+                    table,
+                };
+                copy_block::<DETILE>(src, band, &block, tile_w, tile_h, self.block_log2);
+            }
+        }
+    }
+}
+
+struct BatchSync {
+    remaining: usize,
+    panic: Option<Box<dyn Any + Send>>,
+}
+
+struct BatchState {
+    sync: Mutex<BatchSync>,
+    cvar: Condvar,
+}
+
+impl BatchState {
+    fn new(remaining: usize) -> Self {
+        Self {
+            sync: Mutex::new(BatchSync {
+                remaining,
+                panic: None,
+            }),
+            cvar: Condvar::new(),
+        }
+    }
+
+    fn set_remaining(&self, remaining: usize) {
+        let mut sync = self.sync.lock().unwrap_or_else(|e| e.into_inner());
+        sync.remaining = remaining;
+    }
+
+    fn complete_one(&self, panic: Option<Box<dyn Any + Send>>) {
+        let mut sync = self.sync.lock().unwrap_or_else(|e| e.into_inner());
+        if panic.is_some() && sync.panic.is_none() {
+            sync.panic = panic;
+        }
+        sync.remaining -= 1;
+        if sync.remaining == 0 {
+            self.cvar.notify_one();
+        }
+    }
+
+    fn wait(&self) -> Option<Box<dyn Any + Send>> {
+        let mut sync = self.sync.lock().unwrap_or_else(|e| e.into_inner());
+        while sync.remaining > 0 {
+            sync = self.cvar.wait(sync).unwrap_or_else(|e| e.into_inner());
+        }
+        sync.panic.take()
+    }
+}
+
+struct BatchGuard<'a> {
+    batch: &'a BatchState,
+    finished: bool,
+}
+
+impl<'a> BatchGuard<'a> {
+    fn new(batch: &'a BatchState) -> Self {
+        Self {
+            batch,
+            finished: false,
+        }
+    }
+
+    fn finish(mut self) {
+        self.finished = true;
+        if let Some(payload) = self.batch.wait() {
+            resume_unwind(payload);
+        }
+    }
+}
+
+impl Drop for BatchGuard<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            let _ = self.batch.wait();
+        }
+    }
+}
+
+struct DetileTask {
+    ctx: *const DetileCtx,
+    band_ptr: *mut u8,
+    band_len: usize,
+    band_start: usize,
+    u0: usize,
+    u1: usize,
+    batch: *const BatchState,
+    #[cfg(test)]
+    test_panic: bool,
+}
+
+// SAFETY: `DetileTask` moves unique access to a disjoint `dst` band plus immutable
+// `ctx` and shared `batch` pointers that stay alive via `BatchGuard` until completion.
+unsafe impl Send for DetileTask {}
+
+impl DetileTask {
+    /// # Safety
+    /// Caller must ensure `self.ctx` and `(self.band_ptr, self.band_len)` are valid and
+    /// uniquely owned for that band until `self.batch` observes completion.
+    unsafe fn run(self) {
+        #[cfg(test)]
+        if self.test_panic {
+            panic!("synthetic detile worker panic");
+        }
+        // SAFETY: caller guarantees `self.ctx` is live until `self.batch` completes.
+        let ctx = unsafe { &*self.ctx };
+        // SAFETY: caller guarantees `band_ptr..band_ptr + band_len` is a disjoint `&mut [u8]`.
+        let band = unsafe { std::slice::from_raw_parts_mut(self.band_ptr, self.band_len) };
+        ctx.run_band::<true>(band, self.band_start, self.u0, self.u1);
+    }
+}
+
+struct PoolShared {
+    queue: Mutex<VecDeque<DetileTask>>,
+    wake: Condvar,
+}
+
+struct DetilePool {
+    shared: Arc<PoolShared>,
+    worker_count: usize,
+    _workers: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl DetilePool {
+    fn new() -> Self {
+        let shared = Arc::new(PoolShared {
+            queue: Mutex::new(VecDeque::with_capacity(DETILE_HELPERS)),
+            wake: Condvar::new(),
+        });
+        let mut workers = Vec::with_capacity(DETILE_HELPERS);
+        for i in 0..DETILE_HELPERS {
+            let shared = Arc::clone(&shared);
+            if let Ok(handle) = std::thread::Builder::new()
+                .name(format!("larp-detile-{i}"))
+                .spawn(move || Self::worker_loop(&shared))
+            {
+                workers.push(handle);
+            }
+        }
+        let worker_count = workers.len();
+        Self {
+            shared,
+            worker_count,
+            _workers: workers,
+        }
+    }
+
+    fn worker_loop(shared: &PoolShared) {
+        loop {
+            let task = {
+                let mut q = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    if let Some(task) = q.pop_front() {
+                        break task;
+                    }
+                    q = shared.wake.wait(q).unwrap_or_else(|e| e.into_inner());
+                }
+            };
+            let batch = task.batch;
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                // SAFETY: `task` targets a disjoint band and valid `ctx`/`batch` kept
+                // alive until `complete_one` releases `batch.sync`.
+                unsafe { task.run() };
+            }));
+            // SAFETY: `batch` outlives this call because `BatchGuard` waits while
+            // `sync.remaining > 0`, and `complete_one` notifies while holding `batch.sync`.
+            unsafe { &*batch }.complete_one(res.err());
+        }
+    }
+
+    fn dispatch(&self, tasks: &mut [Option<DetileTask>]) {
+        let count = tasks.len();
+        if count == 0 {
+            return;
+        }
+        if self.worker_count == 0 {
+            for slot in tasks.iter_mut() {
+                if let Some(task) = slot.take() {
+                    let batch = task.batch;
+                    let res = catch_unwind(AssertUnwindSafe(|| {
+                        // SAFETY: `task` is executed immediately within caller's frame.
+                        unsafe { task.run() };
+                    }));
+                    // SAFETY: `batch` lives on caller's stack.
+                    unsafe { &*batch }.complete_one(res.err());
+                }
+            }
+            return;
+        }
+        {
+            let mut q = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+            for slot in tasks.iter_mut() {
+                if let Some(task) = slot.take() {
+                    q.push_back(task);
+                }
+            }
+        }
+        if count == 1 {
+            self.shared.wake.notify_one();
+        } else {
+            self.shared.wake.notify_all();
+        }
+    }
+}
 
 struct Helpers<'a>(usize, &'a AtomicUsize);
 
@@ -1730,6 +2011,238 @@ mod tests {
                 });
             }
         });
+    }
+
+    #[test]
+    fn detile_large_mips_match_single_threaded_reference() {
+        let cases = [
+            (
+                desc(
+                    Dimension::Tex2d,
+                    [2048, 2048, 1],
+                    1,
+                    4,
+                    1,
+                    Swizzle::SW_64KB_S,
+                ),
+                0usize,
+            ),
+            (
+                desc(
+                    Dimension::Tex2d,
+                    [2048, 2048, 1],
+                    1,
+                    4,
+                    1,
+                    Swizzle::SW_64KB_S,
+                ),
+                64,
+            ),
+            (
+                desc(
+                    Dimension::Tex2d,
+                    [2051, 2053, 1],
+                    1,
+                    4,
+                    1,
+                    Swizzle::SW_64KB_D,
+                ),
+                37,
+            ),
+            (
+                desc(
+                    Dimension::Tex2d,
+                    [4096, 4096, 1],
+                    1,
+                    16,
+                    4,
+                    Swizzle::SW_64KB_S,
+                ),
+                128,
+            ),
+            (
+                desc(
+                    Dimension::Tex3d,
+                    [256, 256, 64],
+                    1,
+                    4,
+                    1,
+                    Swizzle::SW_64KB_S,
+                ),
+                64,
+            ),
+        ];
+
+        for (idx, (d, extra_pitch)) in cases.iter().enumerate() {
+            let layout = Layout::new(d).expect("valid layout");
+            let m = &layout.mips[0];
+            let row_pitch = m.width as usize * d.element_bytes as usize + *extra_pitch;
+            let depth_pitch = row_pitch * m.height as usize;
+
+            let mut tiled = vec![0u8; layout.size as usize];
+            fill_pattern(&mut tiled, 0x5151_0000 + idx as u64);
+
+            let mut ref_linear = vec![0xA5u8; depth_pitch * m.depth as usize];
+            let mut par_linear = vec![0xA5u8; depth_pitch * m.depth as usize];
+
+            layout
+                .walk_inner::<true>(&tiled, &mut ref_linear, 0, 0, row_pitch, depth_pitch, false)
+                .expect("single-threaded reference detile");
+            layout
+                .detile(&tiled, 0, 0, &mut par_linear, row_pitch, depth_pitch)
+                .expect("pool detile");
+            assert_eq!(par_linear, ref_linear, "parity mismatch for case {idx}");
+
+            // Repeat to exercise persistent pool reuse after warmup.
+            fill_pattern(&mut tiled, 0x9999_0000 + idx as u64);
+            ref_linear.fill(0x5A);
+            par_linear.fill(0x5A);
+            layout
+                .walk_inner::<true>(&tiled, &mut ref_linear, 0, 0, row_pitch, depth_pitch, false)
+                .expect("single-threaded reference detile (repeat)");
+            layout
+                .detile(&tiled, 0, 0, &mut par_linear, row_pitch, depth_pitch)
+                .expect("pool detile (repeat)");
+            assert_eq!(
+                par_linear, ref_linear,
+                "repeat parity mismatch for case {idx}"
+            );
+        }
+    }
+
+    #[test]
+    fn concurrent_large_detiles_complete_without_deadlock_and_match_reference() {
+        let d2d = desc(
+            Dimension::Tex2d,
+            [2048, 2048, 1],
+            1,
+            4,
+            1,
+            Swizzle::SW_64KB_S,
+        );
+        let l2d = Layout::new(&d2d).unwrap();
+        let row_pitch_2d = l2d.mips[0].width as usize * 4 + 64;
+        let depth_pitch_2d = row_pitch_2d * l2d.mips[0].height as usize;
+        let mut tiled_2d = vec![0u8; l2d.size as usize];
+        fill_pattern(&mut tiled_2d, 0xABCD_1111);
+        let mut ref_2d = vec![0xA5u8; depth_pitch_2d];
+        l2d.walk_inner::<true>(
+            &tiled_2d,
+            &mut ref_2d,
+            0,
+            0,
+            row_pitch_2d,
+            depth_pitch_2d,
+            false,
+        )
+        .unwrap();
+
+        let d3d = desc(
+            Dimension::Tex3d,
+            [256, 256, 64],
+            1,
+            4,
+            1,
+            Swizzle::SW_64KB_S,
+        );
+        let l3d = Layout::new(&d3d).unwrap();
+        let row_pitch_3d = l3d.mips[0].width as usize * 4 + 32;
+        let depth_pitch_3d = row_pitch_3d * l3d.mips[0].height as usize;
+        let mut tiled_3d = vec![0u8; l3d.size as usize];
+        fill_pattern(&mut tiled_3d, 0xEF01_2222);
+        let mut ref_3d = vec![0xA5u8; depth_pitch_3d * l3d.mips[0].depth as usize];
+        l3d.walk_inner::<true>(
+            &tiled_3d,
+            &mut ref_3d,
+            0,
+            0,
+            row_pitch_3d,
+            depth_pitch_3d,
+            false,
+        )
+        .unwrap();
+
+        const CALLERS: usize = 8;
+        let barrier = std::sync::Barrier::new(CALLERS);
+        std::thread::scope(|s| {
+            for tid in 0..CALLERS {
+                let l2d = &l2d;
+                let l3d = &l3d;
+                let tiled_2d = &tiled_2d;
+                let tiled_3d = &tiled_3d;
+                let ref_2d = &ref_2d;
+                let ref_3d = &ref_3d;
+                let barrier = &barrier;
+                s.spawn(move || {
+                    let mut out_2d = vec![0xA5u8; ref_2d.len()];
+                    let mut out_3d = vec![0xA5u8; ref_3d.len()];
+                    barrier.wait();
+                    for round in 0..3 {
+                        if (tid + round) % 2 == 0 {
+                            out_2d.fill(0xA5);
+                            l2d.detile(tiled_2d, 0, 0, &mut out_2d, row_pitch_2d, depth_pitch_2d)
+                                .unwrap();
+                            assert_eq!(out_2d, *ref_2d);
+                        } else {
+                            out_3d.fill(0xA5);
+                            l3d.detile(tiled_3d, 0, 0, &mut out_3d, row_pitch_3d, depth_pitch_3d)
+                                .unwrap();
+                            assert_eq!(out_3d, *ref_3d);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn detile_pool_propagates_worker_panic_and_recovers() {
+        let local_busy = AtomicUsize::new(0);
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let helpers = Helpers::take(&local_busy, 1);
+            assert_eq!(helpers.0, 1);
+            let batch = BatchState::new(1);
+            let guard = BatchGuard::new(&batch);
+            let mut tasks = [Some(DetileTask {
+                ctx: std::ptr::dangling(),
+                band_ptr: std::ptr::dangling_mut(),
+                band_len: 0,
+                band_start: 0,
+                u0: 0,
+                u1: 0,
+                batch: &batch,
+                test_panic: true,
+            })];
+            DETILE_POOL.dispatch(&mut tasks);
+            guard.finish();
+            drop(helpers);
+        }));
+        assert!(res.is_err(), "worker panic should propagate to caller");
+        assert_eq!(local_busy.load(Ordering::SeqCst), 0);
+
+        // Verify the pool worker survived and continues serving subsequent detiles.
+        let d = desc(
+            Dimension::Tex2d,
+            [2048, 2048, 1],
+            1,
+            4,
+            1,
+            Swizzle::SW_64KB_S,
+        );
+        let layout = Layout::new(&d).unwrap();
+        let row_pitch = layout.mips[0].width as usize * 4;
+        let depth_pitch = row_pitch * layout.mips[0].height as usize;
+        let mut tiled = vec![0u8; layout.size as usize];
+        fill_pattern(&mut tiled, 0xFACE_B00C);
+        let mut ref_linear = vec![0xA5u8; depth_pitch];
+        let mut par_linear = vec![0xA5u8; depth_pitch];
+        layout
+            .walk_inner::<true>(&tiled, &mut ref_linear, 0, 0, row_pitch, depth_pitch, false)
+            .unwrap();
+        layout
+            .detile(&tiled, 0, 0, &mut par_linear, row_pitch, depth_pitch)
+            .unwrap();
+        assert_eq!(par_linear, ref_linear);
     }
 
     fn desc(

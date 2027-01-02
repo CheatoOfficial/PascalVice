@@ -44,7 +44,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::core::{PCWSTR, w};
 
 use crate::art;
-use crate::choices::{Choices, GUARDED, HANG_GUARD, QUESTIONS, Size, extras, shape, sizes};
+use crate::choices::{Choices, FRAMES, GENERATOR, GUARDED, HANG_GUARD, QUESTIONS, Size, extras, shape, sizes};
 use crate::engine::{self, Folders};
 use crate::start::{End, News, Start, obstacle};
 use crate::system::{self, Together, say, wide};
@@ -317,7 +317,9 @@ impl Window {
             let best = suggested.size;
             let mut choices = suggested.with(&at.answered());
             choices.refresh = refresh;
-            choices.intel = card.to_ascii_lowercase().contains("intel");
+            let card_name = card.to_ascii_lowercase();
+            choices.intel = card_name.contains("intel");
+            choices.arc = card_name.contains("intel") && card_name.contains("arc");
             choices = at.followed(choices);
             let pc = [
                 Some(if card.is_empty() { "Graphics card not found".to_owned() } else { card.clone() }),
@@ -645,9 +647,27 @@ impl Window {
         }
     }
 
-    /// The line below the questions; with nothing to explain, what this PC is.
+    /// The line under the questions when nothing else is being explained: a
+    /// warning that the chosen frame generation will run at 2x, else what
+    /// this PC is.
+    fn idle_note(&self) -> String {
+        let warning = self.read().frame_generation_warning();
+        if warning.is_empty() {
+            self.pc.clone()
+        } else {
+            warning
+        }
+    }
+
+    /// The line below the questions; with nothing to explain, [`Self::idle_note`].
     fn explain(&self, text: &str) {
-        let text = if text.is_empty() { self.pc.as_str() } else { text };
+        let note;
+        let text = if text.is_empty() {
+            note = self.idle_note();
+            note.as_str()
+        } else {
+            text
+        };
         // SAFETY: the text ends with a zero and outlives the call.
         unsafe { SetWindowTextW(self.hint, wide(text).as_ptr()) };
     }
@@ -695,6 +715,11 @@ impl Window {
             (LISTS, CBN_SETFOCUS | CBN_DROPDOWN) => self.explain(SIZE_HINT),
             (id, CBN_SETFOCUS | CBN_DROPDOWN) if id > LISTS && id <= LISTS + QUESTIONS.len() => {
                 self.explain(QUESTIONS[id - LISTS - 1].hint);
+            }
+            (id, CBN_SELCHANGE | CBN_CLOSEUP | CBN_KILLFOCUS)
+                if id == LISTS + 1 + FRAMES || id == LISTS + 1 + GENERATOR =>
+            {
+                self.explain("");
             }
             (PLAY, BN_CLICKED) => {
                 // The second half of a hasty double-click means nothing.

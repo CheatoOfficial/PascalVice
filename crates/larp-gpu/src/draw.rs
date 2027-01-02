@@ -769,14 +769,12 @@ fn every_rebound_stride_table_lives_until_the_list_is_released() {
         .map(|heap| std::ptr::from_ref(heap.host().unwrap()) as usize)
         .collect();
     {
-        let mut guard = HEAP_PICKS.lock().unwrap_or_else(|e| e.into_inner());
-        let picks = guard.get_or_insert_with(Default::default);
         for &at in &host_pointers {
-            picks.entry(at).or_insert_with(Picks::default);
+            let _ = heap_picks_for(at);
         }
     }
     drop(heaps);
-    let guard = HEAP_PICKS.lock().unwrap_or_else(|e| e.into_inner());
+    let guard = HEAP_PICKS.read().unwrap_or_else(|e| e.into_inner());
     for &at in &host_pointers {
         assert!(
             !guard.as_ref().is_some_and(|picks| picks.contains_key(&at)),
@@ -935,6 +933,10 @@ pub(crate) struct State {
     /// there last, what describes it, and the list of a transient one
     /// ([`SlotTable`]).
     table_slots: [Vec<SlotTable>; 2],
+    /// Bitmask (`0..64`) + overflow count (`>= 64`) of `table_slots` entries
+    /// whose `built.made` is true, so `set_table_noted` skips scanning in O(1)
+    /// when no other slot has a built transient table.
+    built_made: BuiltMade,
     /// The lists of the title's persistent tables, direct-indexed for dense
     /// table indices (`0..PERSISTENT_FAST`), with a hash-map fallback for any
     /// higher index: avoids per-draw hash lookups in `stage_lists`.
@@ -3702,6 +3704,8 @@ impl State {
         // The lists name the slots given back: built again at their next
         // bind (the tables stay described).
         self.table_slots.iter_mut().flatten().for_each(SlotTable::reuse);
+        self.built_made.clear_all();
+        debug_assert!(self.built_made_matches_slots());
         self.built_pool.recycle_fast(&mut self.persistent_fast, &mut self.persistent_used);
         for (_, built) in self.persistent.drain() {
             self.built_pool.recycle(built);
@@ -4059,6 +4063,7 @@ impl SlotTable {
         if std::mem::take(&mut self.used) {
             self.built.reuse();
         }
+        debug_assert!(!self.built.made);
     }
 
     fn forget(&mut self) {
@@ -4068,6 +4073,54 @@ impl SlotTable {
         // storage to reset. Its binding above must still be forgotten.
         self.reuse();
         debug_assert!(!self.built.made && !self.built.prior && self.built.words.is_empty());
+    }
+}
+
+/// Tracks which [`State::table_slots`] entries currently have `built.made == true`.
+#[derive(Default)]
+struct BuiltMade {
+    mask: [u64; 2],
+    hi_count: u32,
+}
+
+impl BuiltMade {
+    #[inline]
+    fn transition(&mut self, bp: usize, slot: usize, was_made: bool, now_made: bool) {
+        if was_made == now_made {
+            return;
+        }
+        if slot < 64 {
+            let bit = 1u64 << slot;
+            if now_made {
+                self.mask[bp] |= bit;
+            } else {
+                self.mask[bp] &= !bit;
+            }
+        } else if now_made {
+            self.hi_count += 1;
+        } else {
+            self.hi_count -= 1;
+        }
+    }
+
+    #[inline]
+    fn clear_all(&mut self) {
+        self.mask = [0; 2];
+        self.hi_count = 0;
+    }
+
+    #[inline]
+    fn any_other(&self, compute: bool, self_slot: usize) -> bool {
+        if self.hi_count != 0 {
+            return true;
+        }
+        let bp = usize::from(compute);
+        let same = if self_slot < 64 {
+            self.mask[bp] & !(1u64 << self_slot)
+        } else {
+            self.mask[bp]
+        };
+        (same | self.mask[bp ^ 1]) != 0
     }
 }
 
@@ -6392,8 +6445,26 @@ struct Span<T = crate::shadow::Shadow> {
 /// ([`forget_heap`]). Without that, entries for destroyed heaps outlive them
 /// for the run, and a recycled `HostHeap` address would reuse stale passes,
 /// slots, spans and copies.
-static HEAP_PICKS: std::sync::Mutex<Option<std::collections::HashMap<usize, Picks>>> =
-    std::sync::Mutex::new(None);
+static HEAP_PICKS: std::sync::RwLock<
+    Option<crate::host::FastMap<usize, std::sync::Arc<std::sync::Mutex<Picks>>>>,
+> = std::sync::RwLock::new(None);
+
+fn heap_picks_for(host_ptr: usize) -> std::sync::Arc<std::sync::Mutex<Picks>> {
+    if let Some(entry) = HEAP_PICKS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|kept| kept.get(&host_ptr).cloned())
+    {
+        return entry;
+    }
+    let mut guard = HEAP_PICKS.write().unwrap_or_else(|e| e.into_inner());
+    guard
+        .get_or_insert_with(Default::default)
+        .entry(host_ptr)
+        .or_insert_with(|| std::sync::Arc::new(std::sync::Mutex::new(Picks::default())))
+        .clone()
+}
 
 /// Drops the per-heap buffer-view cache when a title descriptor heap's
 /// `HostHeap` is destroyed (`crate::descriptor::Heap::drop`).
@@ -6406,7 +6477,7 @@ fn forget_heap_at(host_ptr: usize) {
     // Take the entry out under the lock and drop it after: a large view
     // heap's `Picks` holds tens of thousands of entries and `Arc<Shadow>`s.
     let gone = HEAP_PICKS
-        .lock()
+        .write()
         .unwrap_or_else(|e| e.into_inner())
         .as_mut()
         .and_then(|kept| kept.remove(&host_ptr));
@@ -7162,34 +7233,46 @@ fn rects_scratch_len(rects: u64, factor: u64, stride: u64) -> Option<u64> {
 /// image; logged every 5 s.
 static AMBIENT_COUNTS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
+fn ambient_due(last_ms: &AtomicU64, now_ms: u64) -> bool {
+    const INTERVAL_MS: u64 = 5_000;
+    let now_ms = now_ms.min(u64::MAX - 1);
+    let prev = last_ms.load(Ordering::Relaxed);
+    if prev == u64::MAX {
+        let _ = last_ms.compare_exchange(u64::MAX, now_ms, Ordering::Relaxed, Ordering::Relaxed);
+        return false;
+    }
+    now_ms.saturating_sub(prev) >= INTERVAL_MS
+        && last_ms
+            .compare_exchange(prev, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+}
+
 fn ambient_count(which: usize) {
     AMBIENT_COUNTS[which].fetch_add(1, Ordering::Relaxed);
-    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    let now = std::time::Instant::now();
-    match *last {
-        Some(at) if now.duration_since(at).as_secs() < 5 => {}
-        Some(_) => {
-            *last = Some(now);
-            let [direct, indirect, ran, failed] = [0, 1, 2, 3].map(|i| AMBIENT_COUNTS[i].swap(0, Ordering::Relaxed));
-            tracing::info!(direct, indirect, ran, failed, "stand-in: the resolve's dispatches over 5 s");
-            let [[radiance_ran, radiance_failed], [air_ran, air_failed], [miss_ran, miss_failed], [alpha_air_ran, alpha_air_failed]] =
-                [0, 1, 2, 3].map(|r| [0, 1].map(|k| AMBIENT_ROLE_COUNTS[r][k].swap(0, Ordering::Relaxed)));
-            if radiance_ran + radiance_failed + air_ran + air_failed + miss_ran + miss_failed + alpha_air_ran + alpha_air_failed > 0 {
-                tracing::info!(
-                    radiance_ran,
-                    radiance_failed,
-                    air_ran,
-                    air_failed,
-                    miss_ran,
-                    miss_failed,
-                    alpha_air_ran,
-                    alpha_air_failed,
-                    "stand-in: the other roles over 5 s"
-                );
-            }
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    static LAST_MS: AtomicU64 = AtomicU64::new(u64::MAX);
+    let now_ms = START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64;
+    if ambient_due(&LAST_MS, now_ms) {
+        let [direct, indirect, ran, failed] = [0, 1, 2, 3].map(|i| AMBIENT_COUNTS[i].swap(0, Ordering::Relaxed));
+        tracing::info!(direct, indirect, ran, failed, "stand-in: the resolve's dispatches over 5 s");
+        let [[radiance_ran, radiance_failed], [air_ran, air_failed], [miss_ran, miss_failed], [alpha_air_ran, alpha_air_failed]] =
+            [0, 1, 2, 3].map(|r| [0, 1].map(|k| AMBIENT_ROLE_COUNTS[r][k].swap(0, Ordering::Relaxed)));
+        if radiance_ran + radiance_failed + air_ran + air_failed + miss_ran + miss_failed + alpha_air_ran + alpha_air_failed > 0 {
+            tracing::info!(
+                radiance_ran,
+                radiance_failed,
+                air_ran,
+                air_failed,
+                miss_ran,
+                miss_failed,
+                alpha_air_ran,
+                alpha_air_failed,
+                "stand-in: the other roles over 5 s"
+            );
         }
-        None => *last = Some(now),
     }
 }
 
@@ -7427,6 +7510,7 @@ impl State {
             transient_tables,
             root_uav_slots,
             table_slots,
+            built_made,
             persistent_fast,
             persistent_used,
             persistent,
@@ -7550,6 +7634,7 @@ impl State {
         transient_tables.invalidate();
         root_uav_slots.reuse();
         table_slots.iter_mut().flatten().for_each(SlotTable::forget);
+        built_made.clear_all();
         built_pool.recycle_fast(persistent_fast, persistent_used);
         for (_, built) in persistent.drain() {
             built_pool.recycle(built);
@@ -7863,6 +7948,7 @@ impl State {
             transient_tables: _,
             root_uav_slots: _,
             table_slots,
+            built_made,
             persistent_fast: _,
             persistent_used: _,
             persistent: _,
@@ -7989,6 +8075,7 @@ impl State {
         views.reuse();
         // The tables the title bound: a new list has none bound.
         table_slots.iter_mut().flatten().for_each(SlotTable::forget);
+        built_made.clear_all();
         // Only adjacent indirect executions of one recording share a clamp.
         *clamp_run = None;
         // Nor a batch of corner records: a new one reads its records after
@@ -8334,35 +8421,76 @@ impl State {
     /// (`crate::tablefill::noted`, on the thread that filled it: a list
     /// written down is translated on another, `crate::list::thin`).
     pub(crate) fn set_table_noted(&mut self, compute: bool, slot: u32, handle: u64, noted: Option<u64>) {
+        debug_assert!(self.built_made_matches_slots());
         let s = slot as usize;
-        if self.flags.unified && let Some(layout) = noted {
+        if self.flags.unified && let Some(layout) = noted && self.built_made.any_other(compute, s) {
             // A refill through another root (even the other bind point)
             // can replace just part of a standing table. Keep its carry
             // candidate, but require a new striped snapshot on next use.
             let mut end = None;
-            for (bp, slots) in self.table_slots.iter_mut().enumerate() {
-                for (index, old) in slots.iter_mut().enumerate() {
-                    if (bp, index) == (usize::from(compute), s)
-                        || !matches!(old.described, Described::Transient(_))
+            let self_bp = usize::from(compute);
+            let masks = self.built_made.mask;
+            let hi = self.built_made.hi_count;
+            for (bp, mut bits) in masks.into_iter().enumerate() {
+                if bp == self_bp && s < 64 {
+                    bits &= !(1u64 << s);
+                }
+                while bits != 0 {
+                    let index = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    let old = &mut self.table_slots[bp][index];
+                    debug_assert!(old.built.made);
+                    if !matches!(old.described, Described::Transient(_))
                         // Both transient counts are u16. Reject distant tables
                         // from the inline fields before following the Built box.
                         || old.table.abs_diff(handle) >= u64::from(u16::MAX) * 32
                         || end.is_some_and(|end| old.table >= end)
-                        || !old.built.made
                         || handle >= old.table.saturating_add(u64::from(old.built.count) * 32)
                     {
                         continue;
                     }
-                    let end = *end.get_or_insert_with(|| crate::tablefill::transient_slots(layout)
-                        .map_or(u64::MAX, |n| handle.saturating_add(u64::from(n) * 32)));
+                    let end = *end.get_or_insert_with(|| {
+                        crate::tablefill::transient_slots(layout)
+                            .map_or(u64::MAX, |n| handle.saturating_add(u64::from(n) * 32))
+                    });
                     if old.table < end {
                         old.built.prior = true;
                         old.built.made = false;
+                        self.built_made.transition(bp, index, true, false);
+                    }
+                }
+            }
+            if hi != 0 {
+                for bp in 0..2 {
+                    let len = self.table_slots[bp].len();
+                    for index in 64..len {
+                        if (bp, index) == (self_bp, s) {
+                            continue;
+                        }
+                        let old = &mut self.table_slots[bp][index];
+                        if !matches!(old.described, Described::Transient(_))
+                            || old.table.abs_diff(handle) >= u64::from(u16::MAX) * 32
+                            || end.is_some_and(|end| old.table >= end)
+                            || !old.built.made
+                            || handle >= old.table.saturating_add(u64::from(old.built.count) * 32)
+                        {
+                            continue;
+                        }
+                        let end = *end.get_or_insert_with(|| {
+                            crate::tablefill::transient_slots(layout)
+                                .map_or(u64::MAX, |n| handle.saturating_add(u64::from(n) * 32))
+                        });
+                        if old.table < end {
+                            old.built.prior = true;
+                            old.built.made = false;
+                            self.built_made.transition(bp, index, true, false);
+                        }
                     }
                 }
             }
         }
-        let slots = &mut self.table_slots[usize::from(compute)];
+        let bp = usize::from(compute);
+        let slots = &mut self.table_slots[bp];
         if slots.len() <= s {
             slots.resize_with(s + 1, SlotTable::default);
         }
@@ -8382,16 +8510,49 @@ impl State {
             if cache.transient_fill_gen == 0 {
                 cache.bump_generation();
             }
+            let was_made = at.built.made;
             (at.table, at.described, at.built.made) = (handle, Described::Transient(layout), false);
+            self.built_made.transition(bp, s, was_made, false);
         } else if at.table != handle || at.described == Described::None {
             at.built.prior |= at.built.made;
-            (at.table, at.described, at.built.made) = (handle, crate::tablefill::unfilled(handle), false);
+            let was_made = at.built.made;
+            (at.table, at.described, at.built.made) =
+                (handle, crate::tablefill::unfilled(handle), false);
+            self.built_made.transition(bp, s, was_made, false);
         }
         set(self.roots(compute), slot, Root::Table(handle));
         if self.reads_ahead() {
             crate::descriptor::prefetch_table(handle);
         }
         self.ask_pipeline();
+        debug_assert!(self.built_made_matches_slots());
+    }
+
+    #[cfg_attr(not(any(debug_assertions, test)), allow(dead_code))]
+    fn built_made_matches_slots(&self) -> bool {
+        let mut expected_mask = [0u64; 2];
+        let mut expected_hi = 0u32;
+        for (bp, slots) in self.table_slots.iter().enumerate() {
+            for (index, slot) in slots.iter().enumerate() {
+                if slot.built.made {
+                    if index < 64 {
+                        expected_mask[bp] |= 1u64 << index;
+                    } else {
+                        expected_hi += 1;
+                    }
+                }
+            }
+        }
+        self.built_made.mask == expected_mask && self.built_made.hi_count == expected_hi
+    }
+
+    #[cfg(test)]
+    fn set_slot_built_made(&mut self, compute: bool, slot: usize, made: bool) {
+        let bp = usize::from(compute);
+        let entry = &mut self.table_slots[bp][slot];
+        entry.used |= made;
+        let was_made = std::mem::replace(&mut entry.built.made, made);
+        self.built_made.transition(bp, slot, was_made, made);
     }
 
     /// Whether what a bind is about to read is asked for ahead.
@@ -10504,11 +10665,9 @@ impl State {
         // copies of its memory changed (`descriptor::stage::changes_in`).
         // At a heap's first pass, and after more releases or changes than
         // their logs keep, it looks at all of them.
-        let mut kept = HEAP_PICKS.lock().unwrap_or_else(|e| e.into_inner());
-        let picks = kept
-            .get_or_insert_with(Default::default)
-            .entry(std::ptr::from_ref(host) as usize)
-            .or_default();
+        let heap_picks = heap_picks_for(std::ptr::from_ref(host) as usize);
+        let mut picks_guard = heap_picks.lock().unwrap_or_else(|e| e.into_inner());
+        let picks = &mut *picks_guard;
         // The counts before anything is resolved: what this pass finds
         // shows every change and release up to them, and a later one names
         // its slots at the next pass.
@@ -10690,7 +10849,7 @@ impl State {
         // Per host copy, the span its picked views cover ([`Picks`]' own).
         let views = picks.views;
         let spans = picks.published_spans();
-        drop(kept);
+        drop(picks_guard);
         // The pass itself is gated to once per frame above, so every copy's
         // span is already refreshed at most once a frame (including unwatched
         // memory, which must be refreshed every frame so streamed geometry is
@@ -10994,6 +11153,7 @@ impl State {
             list.bump_indirect_epoch();
         }
         crate::barriers::before_dispatch(list);
+        crate::barriers::audit_compute_write(list, "compute dispatch");
         match p.group_base {
             Some((param, dword)) if x > crate::indirect::PART => {
                 // More than the host runs in one dimension: in parts.
@@ -14923,6 +15083,7 @@ impl State {
                 }
                 At::Persistent(i) => self.persistent.get_mut(&i).map(Box::as_mut),
             };
+            let was_made = existing.as_ref().is_some_and(|b| b.made);
             let cacheable = cfg!(not(feature = "diagnostics")) && single_table_stage && picks.is_empty();
             let mut cached_own = None;
             let mut rebuilt = None;
@@ -15037,7 +15198,12 @@ impl State {
                 None
             };
             if let Some(built) = rebuilt {
+                let now_made = built.made;
                 self.lent = Some(std::mem::replace(self.built_mut(compute, at), built));
+                if let At::Slot(s) = at {
+                    self.built_made.transition(usize::from(compute), usize::from(s), was_made, now_made);
+                }
+                debug_assert!(self.built_made_matches_slots());
             }
             stood?;
             if plan.inline.as_ref().is_some_and(|i| i.v2) && crate::cardzones::times() {
@@ -17536,6 +17702,7 @@ impl State {
         // SAFETY: an open list with everything set; the scratch buffer and
         // host copies are kept alive by the list, and the signature is cached on `self.last_sig`.
         let signature = &self.last_sig.2.as_ref().unwrap().0;
+        crate::barriers::audit_indirect(list, exec_kind, exec_stride, max, arguments, len, offset);
         if let Some((param, dword)) = parts {
             // USER_GROUP_BASE is bound as zero. This signature only
             // dispatches and cannot change any root argument. Restoring
@@ -17564,6 +17731,9 @@ impl State {
                     signature, max, bounded, at, count.map(|(buffer, _)| buffer), count.map_or(0, |(_, at)| at),
                 )
             }
+        }
+        if kind == DISPATCH {
+            crate::barriers::audit_compute_write(list, "indirect compute dispatch");
         }
         if let Some(param) = finer {
             self.sent.forget(true, param);
@@ -17813,9 +17983,17 @@ pub(crate) fn dispatch_signature() -> Option<ID3D12CommandSignature> {
 
 /// [`host_signature`], from the signatures every thread shares.
 fn host_signature_made(kind: u32, stride: u32) -> Option<ID3D12CommandSignature> {
-    static MADE: std::sync::Mutex<Vec<((u32, u32), ID3D12CommandSignature)>> =
-        std::sync::Mutex::new(Vec::new());
-    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    static MADE: std::sync::RwLock<Vec<((u32, u32), ID3D12CommandSignature)>> =
+        std::sync::RwLock::new(Vec::new());
+    if let Some((_, s)) = MADE
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(k, _)| *k == (kind, stride))
+    {
+        return Some(s.clone());
+    }
+    let mut made = MADE.write().unwrap_or_else(|e| e.into_inner());
     if let Some((_, s)) = made.iter().find(|(k, _)| *k == (kind, stride)) {
         return Some(s.clone());
     }
@@ -18922,8 +19100,8 @@ mod tests {
         layout[26] = 2;
         let note = Some(layout.as_ptr() as u64);
         state.set_table_noted(false, 0, heap.start, note);
+        state.set_slot_built_made(false, 0, true);
         let slot = &mut state.table_slots[0][0];
-        slot.built.made = true;
         slot.built.entries = vec![2];
         slot.built.at = vec![0, 0, 1];
         slot.built.records = vec![[9; 4]];
@@ -19044,8 +19222,8 @@ mod tests {
         let note = Some(layout.as_ptr() as u64);
         for (compute, addr) in [(false, 0x1000), (true, 0x1080)] {
             state.set_table_noted(compute, 0, addr, note);
+            state.set_slot_built_made(compute, 0, true);
             let b = &mut state.table_slots[usize::from(compute)][0].built;
-            b.made = true;
             b.count = 3;
             b.words = vec![7, 8, 9];
         }
@@ -21190,8 +21368,8 @@ mod tests {
             s.clear_vertex_buffers(i, turn % 3);
             for compute in [false, true] {
                 s.set_table_noted(compute, i, 0x2000, Some(layout.as_ptr() as u64));
+                s.set_slot_built_made(compute, i as usize, true);
                 let b = s.built_mut(compute, At::Slot(i as u8));
-                b.made = true;
                 b.prior = true;
                 b.words.push(1);
                 b.entries.push(OWED);
@@ -21445,15 +21623,13 @@ mod tests {
     fn forgetting_a_heap_drops_only_that_heaps_picks() {
         let (gone, kept) = (usize::MAX - 1, usize::MAX - 2);
         {
-            let mut guard = HEAP_PICKS.lock().unwrap_or_else(|e| e.into_inner());
-            let picks = guard.get_or_insert_with(Default::default);
-            picks.insert(gone, Picks::default());
-            picks.insert(kept, Picks::default());
+            let _ = heap_picks_for(gone);
+            let _ = heap_picks_for(kept);
         }
 
         forget_heap_at(gone);
 
-        let guard = HEAP_PICKS.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = HEAP_PICKS.read().unwrap_or_else(|e| e.into_inner());
         let picks = guard.as_ref().expect("the cache is made");
         assert!(!picks.contains_key(&gone), "the destroyed heap's picks must go");
         assert!(picks.contains_key(&kept), "another heap's picks must stay");
@@ -22437,7 +22613,7 @@ mod tests {
         assert_eq!(s.table_slots[0][0].described, Described::Transient(0xAAA0));
 
         // Simulate a completed transient build at slot 0.
-        s.table_slots[0][0].built.made = true;
+        s.set_slot_built_made(false, 0, true);
         s.table_slots[0][0].built.layout = 0xAAA0;
 
         // First transient rebind captures `prior = true`; redundant second rebind keeps it.
@@ -22456,7 +22632,7 @@ mod tests {
 
         // After a failed stand consumes `prior` without setting `made`, `prior` stays false.
         s.table_slots[0][0].built.prior = false;
-        s.table_slots[0][0].built.made = false;
+        s.set_slot_built_made(false, 0, false);
         s.set_table_noted(false, 0, 0x6000, Some(0xAAA0));
         assert!(!s.table_slots[0][0].built.prior);
 
@@ -22479,6 +22655,125 @@ mod tests {
         assert!(s.own_table_cache.is_empty());
         assert_eq!(s.last_list_view, (0, 0, 0));
         assert_eq!(s.place_slab.active_for(9), (0, 0, 0));
+    }
+
+    #[test]
+    fn built_made_mask_and_count_stay_synced_and_short_circuit_noted() {
+        let mut s = State::default();
+        s.flags.unified = true;
+        let mut layout = [0u8; 24];
+        layout[8] = 3;
+        let note = Some(layout.as_ptr() as u64);
+
+        assert!(s.built_made_matches_slots());
+        assert!(!s.built_made.any_other(false, 0));
+
+        // Setting tables without any built.made keeps mask and overflow count at zero.
+        s.set_table_noted(false, 0, 0x1000, note);
+        s.set_table_noted(true, 1, 0x2000, note);
+        s.set_table_noted(false, 65, 0x3000, note);
+        assert_eq!(s.built_made.mask, [0, 0]);
+        assert_eq!(s.built_made.hi_count, 0);
+        assert!(s.built_made_matches_slots());
+
+        // Making only slot (false, 0) skips self in `any_other(false, 0)` while visible to others.
+        s.set_slot_built_made(false, 0, true);
+        s.table_slots[0][0].built.count = 3;
+        assert!(!s.built_made.any_other(false, 0));
+        assert!(s.built_made.any_other(false, 1));
+        assert!(s.built_made.any_other(true, 0));
+        assert!(s.built_made_matches_slots());
+
+        // Same-slot rebind preserves parity and clears the bit.
+        s.set_table_noted(false, 0, 0x1000, note);
+        assert!(!s.built_made.any_other(false, 1));
+        assert!(s.built_made_matches_slots());
+
+        // Overlapping refill clears both low-slot (< 64) and high-slot (>= 64) made flags.
+        s.set_table_noted(false, 0, 0x1000, note);
+        s.set_table_noted(true, 2, 0x1020, note);
+        s.set_table_noted(false, 65, 0x1040, note);
+        for (bp, idx) in [(0usize, 0usize), (1, 2), (0, 65)] {
+            s.set_slot_built_made(bp == 1, idx, true);
+            s.table_slots[bp][idx].built.count = 3;
+        }
+        assert_eq!(s.built_made.mask, [1, 1 << 2]);
+        assert_eq!(s.built_made.hi_count, 1);
+        assert!(s.built_made_matches_slots());
+
+        // An overlapping transient fill on compute slot 3 invalidates all three slots.
+        s.set_table_noted(true, 3, 0x1000, note);
+        assert_eq!(s.built_made.mask, [0, 0]);
+        assert_eq!(s.built_made.hi_count, 0);
+        assert!(s.built_made_matches_slots());
+        for (bp, idx) in [(0, 0), (1, 2), (0, 65)] {
+            assert!(s.table_slots[bp][idx].built.prior);
+            assert!(!s.table_slots[bp][idx].built.made);
+        }
+
+        // Unfilled rebind to same vs different handle, plus `tables_done`, `begin_segment_state`, `clear`, `reset`.
+        s.set_slot_built_made(false, 0, true);
+        s.set_slot_built_made(false, 65, true);
+        s.set_table_noted(false, 0, 0x1000, None);
+        assert!(s.table_slots[0][0].built.made);
+        s.set_table_noted(false, 0, 0x1900, None);
+        assert!(!s.table_slots[0][0].built.made);
+        assert!(s.built_made_matches_slots());
+
+        s.tables_done();
+        assert_eq!((s.built_made.mask, s.built_made.hi_count), ([0, 0], 0));
+        assert!(s.built_made_matches_slots());
+
+        s.set_table_noted(true, 4, 0x4000, note);
+        s.set_slot_built_made(true, 4, true);
+        s.begin_segment_state(std::ptr::null());
+        assert_eq!((s.built_made.mask, s.built_made.hi_count), ([0, 0], 0));
+        assert!(s.built_made_matches_slots());
+
+        s.set_table_noted(false, 70, 0x5000, note);
+        s.set_slot_built_made(false, 70, true);
+        s.clear();
+        assert_eq!((s.built_made.mask, s.built_made.hi_count), ([0, 0], 0));
+        assert!(s.built_made_matches_slots());
+
+        s.set_table_noted(false, 1, 0x6000, note);
+        s.set_slot_built_made(false, 1, true);
+        s.reset(std::ptr::null());
+        assert_eq!((s.built_made.mask, s.built_made.hi_count), ([0, 0], 0));
+        assert!(s.built_made_matches_slots());
+    }
+
+    #[test]
+    fn ambient_due_throttles_lock_free_across_intervals_and_threads() {
+        let last_ms = AtomicU64::new(u64::MAX);
+        // First observation arms the timer without firing.
+        assert!(!ambient_due(&last_ms, 0));
+        assert_eq!(last_ms.load(Ordering::Relaxed), 0);
+        assert!(!ambient_due(&last_ms, 4_999));
+        // Exactly 5000 ms fires once; a concurrent/immediate call at the same timestamp does not.
+        assert!(ambient_due(&last_ms, 5_000));
+        assert!(!ambient_due(&last_ms, 5_000));
+        assert!(!ambient_due(&last_ms, 9_999));
+        assert!(ambient_due(&last_ms, 10_000));
+
+        // Across 8 concurrent threads at the same due timestamp, exactly one wins the window.
+        let shared = AtomicU64::new(1_000);
+        let winners = AtomicU64::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    if ambient_due(&shared, 6_000) {
+                        winners.fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+            }
+        });
+        assert_eq!(winners.load(Ordering::Relaxed), 1);
+
+        // Exercise `ambient_count` directly without blocking or panicking.
+        let before = AMBIENT_COUNTS[0].load(Ordering::Relaxed);
+        ambient_count(0);
+        assert!(AMBIENT_COUNTS[0].load(Ordering::Relaxed) >= before);
     }
 }
 

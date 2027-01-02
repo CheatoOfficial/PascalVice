@@ -23,7 +23,9 @@ fn every_program_compiles() {
     for program in 0..=PLAIN {
         crate::host::compile(&source(program), windows::core::s!("main"), windows::core::s!("cs_5_1")).unwrap();
     }
-    assert!(source(PLAIN).starts_with("#define PASS 6\n#define PLAIN\n") && !source(RESOLVE).contains("#define PLAIN\n"));
+    // SOURCE itself defines PLAIN under #ifdef BETWEEN (the resolve program's
+    // other way), so only the injected header must not define it without BETWEEN.
+    assert!(source(PLAIN).starts_with("#define PASS 6\n#define PLAIN\n") && !source(RESOLVE).starts_with("#define PASS 6\n#define PLAIN\n"));
 }
 
 /// Made-up pictures for the generator: nearer things over farther ones, each

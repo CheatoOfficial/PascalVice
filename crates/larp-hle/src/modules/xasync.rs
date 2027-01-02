@@ -992,17 +992,23 @@ impl Call {
 
     fn cleanup(&self) -> Option<Arc<Queue>> {
         self.provider(OP_CLEANUP, 0, std::ptr::null_mut());
-        lock(&CALLS).remove(&(self.block.0.get() as usize));
+        let mut calls = CALLS.write().unwrap_or_else(|e| e.into_inner());
+        calls.remove(&(self.block.0.get() as usize));
+        CALLS_COUNT.store(calls.len(), Ordering::Release);
         lock(&self.state).queue.take()
     }
 }
 
 /// Both addresses identify the same call until consumption. The private
 /// address remains registered through the last provider's cleanup.
-static CALLS: LazyLock<Mutex<HashMap<usize, Arc<Call>>>> = LazyLock::new(Default::default);
+static CALLS: LazyLock<std::sync::RwLock<HashMap<usize, Arc<Call>>>> = LazyLock::new(Default::default);
+static CALLS_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 fn call(block: *mut AsyncBlock) -> Option<Arc<Call>> {
-    lock(&CALLS).get(&(block as usize)).cloned()
+    if CALLS_COUNT.load(Ordering::Acquire) == 0 {
+        return None;
+    }
+    CALLS.read().unwrap_or_else(|e| e.into_inner()).get(&(block as usize)).cloned()
 }
 
 /// The block's status and result-size words.
@@ -1056,7 +1062,7 @@ fn register(
     if block.is_null() {
         return Err(E_INVALIDARG);
     }
-    let mut calls = lock(&CALLS);
+    let mut calls = CALLS.write().unwrap_or_else(|e| e.into_inner());
     let std::collections::hash_map::Entry::Vacant(slot) = calls.entry(block as usize) else {
         return Err(E_INVALIDARG);
     };
@@ -1106,6 +1112,7 @@ fn register(
     status.store(E_PENDING as u32 as usize, Ordering::Release);
     slot.insert(call.clone());
     calls.insert(call.block.0.get() as usize, call.clone());
+    CALLS_COUNT.store(calls.len(), Ordering::Release);
     Ok(call)
 }
 
@@ -1235,10 +1242,11 @@ impl Call {
         };
         // Keep removal and publication atomic to waiters and registration.
         // Publish the caller's status last: it may immediately free the block.
-        let mut calls = lock(&CALLS);
+        let mut calls = CALLS.write().unwrap_or_else(|e| e.into_inner());
         let mut state = lock(&self.state);
         if release_now {
             calls.remove(&self.caller);
+            CALLS_COUNT.store(calls.len(), Ordering::Release);
         }
         for block in [self.block.0.get(), self.caller as *mut AsyncBlock] {
             let (status, size) = words(block);
@@ -1328,7 +1336,7 @@ pub fn XAsyncGetResult(
     }
     // Read status, size and generation together. A competing GetResult can
     // detach this address and the next call can already have a new size.
-    let calls = lock(&CALLS);
+    let calls = CALLS.read().unwrap_or_else(|e| e.into_inner());
     let hr = status(block);
     let size = words(block).1.load(Ordering::Acquire);
     if hr < 0 || size == 0 {
@@ -1363,7 +1371,11 @@ pub fn XAsyncGetResult(
     }
     // Consumption frees the caller for reuse even if an outer DoWork is
     // still active. Its eventual cleanup knows only the private address.
-    lock(&CALLS).remove(&call.caller);
+    {
+        let mut calls = CALLS.write().unwrap_or_else(|e| e.into_inner());
+        calls.remove(&call.caller);
+        CALLS_COUNT.store(calls.len(), Ordering::Release);
+    }
     call.exit_provider();
     hr
 }

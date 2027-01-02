@@ -7,5 +7,5 @@
   <rect x="6" y="6" width="252" height="56" rx="16" fill="url(#bgrad)" />
   <g transform="translate(24 20)" fill="none" stroke="#0b0c1a" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v14m0 0-6-6m6 6 6-6M4 22h16"/></g>
   <text x="64" y="33" font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="16.5" font-weight="800" fill="#0b0c1a">DOWNLOAD</text>
-  <text x="65" y="49" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="10.5" font-weight="700" letter-spacing="1" fill="#1c1436">PASCALVICE 0.9.24</text>
+  <text x="65" y="49" font-family="'Cascadia Mono',Consolas,'SFMono-Regular',monospace" font-size="10.5" font-weight="700" letter-spacing="1" fill="#1c1436">PASCALVICE 0.9.27</text>
 </svg>

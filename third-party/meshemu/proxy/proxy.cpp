@@ -2157,7 +2157,12 @@ struct alignas(64) ClState {
     bool hasIb = false;
     uint8_t corners = 0, draws = 0;  // counted here first (CornerDrawn, ClsCount)
     D3D12_INDEX_BUFFER_VIEW ib = {};
-    BindState gfx, cmp;
+    BindState gfx, cmp, liveCmp;
+    ID3D12PipelineState* livePso = nullptr;
+    bool liveCmpValid = false;
+    int liveCmpUavIdx = -1, liveCmpOffIdx = -1;
+    D3D12_GPU_VIRTUAL_ADDRESS liveCmpUavVA = 0;
+    UINT liveCmpOff[kEmuOffDwords] = {};
     explicit ClState(void* l) : list(l) {}
     // States of the emulation buffers in this command list (buffers decay to COMMON between submissions).
     D3D12_RESOURCE_STATES scratchState = kScratchRead;
@@ -2194,7 +2199,7 @@ struct alignas(64) ClState {
     Raster ras;
     std::vector<Raster> rasHist;
     int rasCur = -1;  // ras's snapshot in rasHist, -1 after a change
-    UINT64 bCursor = 0;
+    UINT64 bCursor = 0, bMaxLiveHi = 0, bMaxJunkHi = 0;
     // Scratch ranges the batch's compute passes write: live (indices, vertices the draws read) or junk (the
     // DrawIndexed arguments the direct path ignores, and the TRASH slot of idle threads). Junk may meet junk.
     struct Span { UINT64 lo, hi; bool live; };
@@ -2205,14 +2210,23 @@ struct alignas(64) ClState {
         gpPend.clear();
         vpW = vpH = 0;
     }
+    void invalidateLiveCmp() {
+        liveCmpValid = false;
+        liveCmp.reset(nullptr);
+        liveCmpUavIdx = -1;
+        liveCmpOffIdx = -1;
+        liveCmpUavVA = 0;
+    }
     void reset(ID3D12PipelineState* p) {
         pso = p;
+        livePso = p;
         cornerBound = nullptr;
         cornerTopo = false;
         topo = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
         hasIb = false;
         gfx.reset(nullptr);
         cmp.reset(nullptr);
+        invalidateLiveCmp();
         ras = Raster();
         rasHist.clear();
         rasCur = -1;
@@ -2342,6 +2356,8 @@ static HRESULT STDMETHODCALLTYPE Hk_ClReset(List* self, ID3D12CommandAllocator* 
     s->scratchState = kScratchRead;  // (not in ClState::reset: ClearState does not change it)
     s->spans.clear();
     s->bCursor = 0;
+    s->bMaxLiveHi = 0;
+    s->bMaxJunkHi = 0;
     NotePso(s, pso);
     return ORIG(t_clReset, self, decltype(&Hk_ClReset))(self, alloc, pso);
 }
@@ -2357,6 +2373,7 @@ static void STDMETHODCALLTYPE Hk_ClClearState(List* self, ID3D12PipelineState* p
 static void STDMETHODCALLTYPE Hk_ClSetPipelineState(List* self, ID3D12PipelineState* pso) {
     ClState* s = Cl(self);
     s->pso = pso;
+    s->livePso = pso;
     s->cornerBound = nullptr;
     if (s->cornerTopo && s->topo != D3D_PRIMITIVE_TOPOLOGY_UNDEFINED) {
         // The game's topology again before anything of another pipeline draws.
@@ -2370,6 +2387,7 @@ static void STDMETHODCALLTYPE Hk_ClSetPipelineState(List* self, ID3D12PipelineSt
 static void STDMETHODCALLTYPE Hk_ClSetComputeRootSignature(List* self, ID3D12RootSignature* rs) {
     ClState* s = Cl(self);
     if (s->cmp.rs != rs) s->cmp.reset(rs);  // the same one again leaves its arguments as they are
+    s->invalidateLiveCmp();
     ORIG(t_clSetComputeRootSignature, self, decltype(&Hk_ClSetComputeRootSignature))(self, rs);
 }
 
@@ -2382,9 +2400,11 @@ static void STDMETHODCALLTYPE Hk_ClSetGraphicsRootSignature(List* self, ID3D12Ro
 // Root argument setters: slot 31..42 alternate compute/graphics.
 #define ROOT_SETTER(Name, slot, isGfx, Params, Record, Call)                                       \
     static void STDMETHODCALLTYPE Name Params {                                                    \
-        BindState& bs = isGfx ? Cl(self)->gfx : Cl(self)->cmp;                                     \
+        ClState* s = Cl(self);                                                                     \
+        BindState& bs = isGfx ? s->gfx : s->cmp;                                                   \
+        if (!isGfx) s->invalidateLiveCmp();                                                        \
         Record;                                                                                    \
-        ((decltype(&Name))ClOrig(t_clSetRoot[slot - 31], 31 + (slot - 31), self))Call;                              \
+        ((decltype(&Name))ClOrig(t_clSetRoot[slot - 31], 31 + (slot - 31), self))Call;             \
     }
 
 #define TABLE_REC { auto& a = bs.at(i); a.kind = RootArg::Table; a.value = h.ptr; }
@@ -2583,21 +2603,91 @@ static void ToStates(List* self, ClState* s, D3D12_RESOURCE_STATES scratch) {
     Barriers(self, 1, &b);
 }
 
+// Root arguments and the words of the root constants among them.
+struct ArgsView {
+    const RootArg* args;
+    UINT n;
+    const UINT* words;
+};
+static ArgsView ViewOf(const BindState& b) { return {b.args, b.n, b.words}; }
+
+static bool RootArgEq(const ArgsView& a, const ArgsView& b, UINT i) {
+    const RootArg &x = a.args[i], &y = b.args[i];
+    return x.kind == y.kind && x.value == y.value &&
+           (x.kind != RootArg::Consts || (x.n == y.n && !memcmp(a.words + x.at, b.words + y.at, x.n * sizeof(UINT))));
+}
+
 // Bind graphics root arguments as compute root arguments (same root signature).
-static void BindAsCompute(List* self, ID3D12RootSignature* rs, const BindState& b) {
-    CL_ORIG(t_clSetComputeRootSignature, Hk_ClSetComputeRootSignature)(self, rs);
+// When track is given and track->rs == rs, skip SetComputeRootSignature and matching root arguments, and update *track.
+static void BindAsCompute(List* self, ID3D12RootSignature* rs, const BindState& b, BindState* track = nullptr) {
+    const bool sameRs = track && track->rs == rs;
+    if (!sameRs) {
+        CL_ORIG(t_clSetComputeRootSignature, Hk_ClSetComputeRootSignature)(self, rs);
+        if (track) {
+            track->reset(rs);
+            track->n = b.n;
+            track->used = b.used;
+            if (b.n) memcpy(track->args, b.args, b.n * sizeof(RootArg));
+            if (b.used) memcpy(track->words, b.words, b.used * sizeof(UINT));
+        }
+    }
+    const ArgsView all = ViewOf(b);
+    const ArgsView prev = sameRs ? ViewOf(*track) : ArgsView{};
     for (UINT i = 0; i < b.n; i++) {
         const RootArg& a = b.args[i];
+        if (sameRs && i < prev.n && RootArgEq(all, prev, i)) continue;
         switch (a.kind) {
         case RootArg::Table:
             ((decltype(&Hk_CSetTable))ClOrig(t_clSetRoot[0], 31 + (0), self))(self, i, D3D12_GPU_DESCRIPTOR_HANDLE{a.value});
+            if (sameRs) {
+                auto& dst = track->at(i);
+                dst.kind = RootArg::Table;
+                dst.n = dst.room = 0;
+                dst.value = a.value;
+            }
             break;
         case RootArg::Consts:
-            ((decltype(&Hk_CSetCN))ClOrig(t_clSetRoot[4], 31 + (4), self))(self, i, a.n, b.words + a.at, 0);
+            if (a.n) {
+                ((decltype(&Hk_CSetCN))ClOrig(t_clSetRoot[4], 31 + (4), self))(self, i, a.n, b.words + a.at, 0);
+                if (sameRs) {
+                    RootArg& dst = track->at(i);
+                    if (dst.kind != RootArg::Consts) dst.n = dst.room = 0;
+                    if (UINT* w = track->consts(i, 0, a.n)) {
+                        memcpy(w, b.words + a.at, a.n * sizeof(UINT));
+                        dst.n = a.n;
+                    } else {
+                        track->rs = nullptr;
+                    }
+                }
+            }
             break;
-        case RootArg::Cbv: ((decltype(&Hk_CSetCbv))ClOrig(t_clSetRoot[6], 31 + (6), self))(self, i, a.value); break;
-        case RootArg::Srv: ((decltype(&Hk_CSetSrv))ClOrig(t_clSetRoot[8], 31 + (8), self))(self, i, a.value); break;
-        case RootArg::Uav: ((decltype(&Hk_CSetUav))ClOrig(t_clSetRoot[10], 31 + (10), self))(self, i, a.value); break;
+        case RootArg::Cbv:
+            ((decltype(&Hk_CSetCbv))ClOrig(t_clSetRoot[6], 31 + (6), self))(self, i, a.value);
+            if (sameRs) {
+                auto& dst = track->at(i);
+                dst.kind = RootArg::Cbv;
+                dst.n = dst.room = 0;
+                dst.value = a.value;
+            }
+            break;
+        case RootArg::Srv:
+            ((decltype(&Hk_CSetSrv))ClOrig(t_clSetRoot[8], 31 + (8), self))(self, i, a.value);
+            if (sameRs) {
+                auto& dst = track->at(i);
+                dst.kind = RootArg::Srv;
+                dst.n = dst.room = 0;
+                dst.value = a.value;
+            }
+            break;
+        case RootArg::Uav:
+            ((decltype(&Hk_CSetUav))ClOrig(t_clSetRoot[10], 31 + (10), self))(self, i, a.value);
+            if (sameRs) {
+                auto& dst = track->at(i);
+                dst.kind = RootArg::Uav;
+                dst.n = dst.room = 0;
+                dst.value = a.value;
+            }
+            break;
         default: break;
         }
     }
@@ -2605,9 +2695,11 @@ static void BindAsCompute(List* self, ID3D12RootSignature* rs, const BindState& 
 
 static void RestoreAfterEmu(List* self, ClState* s) {
     SetPso(self, s->pso);
+    s->livePso = s->pso;
     s->cornerBound = nullptr;
     if (s->hasIb) CL_ORIG(t_clIASetIndexBuffer, Hk_ClIASetIndexBuffer)(self, &s->ib);
     if (s->cmp.rs) BindAsCompute(self, s->cmp.rs, s->cmp);
+    s->invalidateLiveCmp();
     if (s->topo != D3D_PRIMITIVE_TOPOLOGY_UNDEFINED) {
         CL_ORIG(t_clIASetPrimitiveTopology, Hk_ClIASetPrimitiveTopology)(self, s->topo);
         s->cornerTopo = false;
@@ -2629,6 +2721,7 @@ static bool CornerBind(List* self, ClState* s, EmuPso* e) {
     }
     if (s->cornerBound != e->corner) {
         SetPso(self, e->corner);
+        s->livePso = e->corner;
         s->cornerBound = e->corner;
     }
     if (s->topo != D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST && !s->cornerTopo) {
@@ -3217,32 +3310,26 @@ static UINT64 BatchAlloc(ClState* s, EmuPso* e, UINT ng) {
          A = {X + kDrawArgs, X + kDrawArgs + 32, false}, T = {X + kTrashOff, X + kTrashOff + tb, false};
     if (V.hi > kScratchCap + g_batchArena || T.hi > kScratchCap + g_batchArena + kScratchTrash) return ~0ull;
     auto hit = [](const Span& a, const Span& b) { return a.lo < b.hi && b.lo < a.hi; };
-    for (const Span& sp : s->spans) {
-        if (hit(I, sp) || hit(V, sp)) return ~0ull;               // live data meets nothing
-        if (sp.live && (hit(A, sp) || hit(T, sp))) return ~0ull;  // junk never lands on live data
+    // Fast-path when monotonic cursor X is past all prior live spans and I/V stay clear of prior junk spans (A/T >= kScratchCap).
+    const bool fastOk = X >= s->bMaxLiveHi &&
+                        (s->spans.empty() || (I.hi <= kScratchCap && V.hi <= kScratchCap) || X >= s->bMaxJunkHi);
+    if (!fastOk) {
+        for (const Span& sp : s->spans) {
+            if (hit(I, sp) || hit(V, sp)) return ~0ull;               // live data meets nothing
+            if (sp.live && (hit(A, sp) || hit(T, sp))) return ~0ull;  // junk never lands on live data
+        }
     }
     s->spans.push_back(I);
     s->spans.push_back(V);
     s->spans.push_back(A);
     s->spans.push_back(T);
+    s->bMaxLiveHi = (std::max)(s->bMaxLiveHi, (std::max)(I.hi, V.hi));
+    s->bMaxJunkHi = (std::max)(s->bMaxJunkHi, (std::max)(A.hi, T.hi));
     s->bCursor = X + (std::max)((std::max)(ib, vb), (UINT64)256);
     return X;
 }
 
-// Root arguments and the words of the root constants among them.
-struct ArgsView {
-    const RootArg* args;
-    UINT n;
-    const UINT* words;
-};
-static ArgsView ViewOf(const BindState& b) { return {b.args, b.n, b.words}; }
 static ArgsView ViewOf(const ClState::PendingDraw& d) { return {d.args.data(), (UINT)d.args.size(), d.words.data()}; }
-
-static bool RootArgEq(const ArgsView& a, const ArgsView& b, UINT i) {
-    const RootArg &x = a.args[i], &y = b.args[i];
-    return x.kind == y.kind && x.value == y.value &&
-           (x.kind != RootArg::Consts || (x.n == y.n && !memcmp(a.words + x.at, b.words + y.at, x.n * sizeof(UINT))));
-}
 
 // Graphics root arguments; only those that differ from prev when it is given.
 static void ApplyGfxArgs(List* self, const ArgsView& all, const ArgsView* prev) {
@@ -3277,7 +3364,7 @@ static void FlushBatch(List* self, ClState* s) {
     }
     UINT gp = GpBegin(self, s, g_gp.lblBatch, kGpMesh, true);
     ID3D12RootSignature* curRs = nullptr;
-    ID3D12PipelineState* curPso = nullptr;
+    ID3D12PipelineState* curPso = s->livePso;
     ArgsView cur = {};
     bool haveCur = false;
     const ClState::Raster* applied = &s->ras;  // the game's latest calls went through
@@ -3315,11 +3402,14 @@ static void FlushBatch(List* self, ClState* s) {
     ApplyRaster(self, s->ras, *applied);
     s->rasHist.clear();
     s->rasCur = -1;
-    SetPso(self, s->pso);
+    if (curPso != s->pso) SetPso(self, s->pso);
+    s->livePso = s->pso;
     s->cornerBound = nullptr;
     if (s->gfx.rs) {
-        CL_ORIG(t_clSetGraphicsRootSignature, Hk_ClSetGraphicsRootSignature)(self, s->gfx.rs);
-        ApplyGfxArgs(self, ViewOf(s->gfx), nullptr);
+        const bool sameRs = haveCur && curRs == s->gfx.rs;
+        if (!sameRs)
+            CL_ORIG(t_clSetGraphicsRootSignature, Hk_ClSetGraphicsRootSignature)(self, s->gfx.rs);
+        ApplyGfxArgs(self, ViewOf(s->gfx), sameRs ? &cur : nullptr);
     }
     CL_ORIG(t_clIASetIndexBuffer, Hk_ClIASetIndexBuffer)(self, s->hasIb ? &s->ib : nullptr);
     if (s->topo != D3D_PRIMITIVE_TOPOLOGY_UNDEFINED) {
@@ -3333,6 +3423,8 @@ static void FlushBatch(List* self, ClState* s) {
     s->npend = 0;
     s->spans.clear();
     s->bCursor = 0;
+    s->bMaxLiveHi = 0;
+    s->bMaxJunkHi = 0;
     s->inEmu = prev;
     if ((nb & 0x3fff) == 0) {
         std::pair<uint64_t, int> top[kFlushReasons];
@@ -3377,6 +3469,10 @@ extern "C" void* FlushAndOrig(List* self, int slot) {
             s->ras.stencilSet = false;
             s->rasCur = -1;
         }
+        if (slot == 27) {  // ExecuteBundle may mutate PSO and root bindings
+            s->livePso = nullptr;
+            s->invalidateLiveCmp();
+        }
     }
     return ClOrig(t_gen[slot], slot, self);
 }
@@ -3418,11 +3514,30 @@ static void BatchedDispatchMesh(List* self, ClState* s, EmuPso* e, UINT x, UINT 
                     s->scratchState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
                     Barriers(self, 1, &b);
                 }
-                SetPso(self, e->cs);
-                BindAsCompute(self, e->computeRs, s->gfx);
-                ((decltype(&Hk_CSetUav))ClOrig(t_clSetRoot[10], 31 + (10), self))(self, e->emuUav, g_emu.scratchVA + X);
+                if (s->livePso != e->cs) {
+                    SetPso(self, e->cs);
+                    s->livePso = e->cs;
+                    s->cornerBound = nullptr;
+                }
+                const bool sameComputeRs = s->liveCmpValid && s->liveCmp.rs == e->computeRs;
+                if (!sameComputeRs) {
+                    s->liveCmpUavIdx = -1;
+                    s->liveCmpOffIdx = -1;
+                }
+                BindAsCompute(self, e->computeRs, s->gfx, &s->liveCmp);
+                s->liveCmpValid = (s->liveCmp.rs == e->computeRs);
+                const D3D12_GPU_VIRTUAL_ADDRESS uavVA = g_emu.scratchVA + X;
+                if (!sameComputeRs || s->liveCmpUavIdx != e->emuUav || s->liveCmpUavVA != uavVA) {
+                    ((decltype(&Hk_CSetUav))ClOrig(t_clSetRoot[10], 31 + (10), self))(self, e->emuUav, uavVA);
+                    s->liveCmpUavIdx = e->emuUav;
+                    s->liveCmpUavVA = uavVA;
+                }
                 ((decltype(&Hk_CSetSrv))ClOrig(t_clSetRoot[8], 31 + (8), self))(self, e->emuArgs, dimsVA);
-                ((decltype(&Hk_CSetCN))ClOrig(t_clSetRoot[4], 31 + (4), self))(self, e->emuOff, kEmuOffDwords, o, 0);
+                if (!sameComputeRs || s->liveCmpOffIdx != e->emuOff || memcmp(s->liveCmpOff, o, sizeof(o)) != 0) {
+                    ((decltype(&Hk_CSetCN))ClOrig(t_clSetRoot[4], 31 + (4), self))(self, e->emuOff, kEmuOffDwords, o, 0);
+                    s->liveCmpOffIdx = e->emuOff;
+                    memcpy(s->liveCmpOff, o, sizeof(o));
+                }
                 ((DispatchFn)ClVt(self, kClDispatch))(self, n[0], n[1], n[2]);
                 if (s->pend.size() <= s->npend) s->pend.emplace_back();
                 ClState::PendingDraw& d = s->pend[s->npend++];
@@ -3441,9 +3556,16 @@ static void BatchedDispatchMesh(List* self, ClState* s, EmuPso* e, UINT x, UINT 
                 d.ras = s->rasCur;
             }
     // The compute passes changed the pipeline and the compute bindings; the graphics state is untouched.
-    SetPso(self, s->pso);
-    s->cornerBound = nullptr;
-    if (s->cmp.rs) BindAsCompute(self, s->cmp.rs, s->cmp);
+    // FlushBatch restores s->pso when s->npend > 0, so leave e->cs bound across consecutive batched draws.
+    if (!s->npend && s->livePso != s->pso) {
+        SetPso(self, s->pso);
+        s->livePso = s->pso;
+        s->cornerBound = nullptr;
+    }
+    if (s->cmp.rs) {
+        BindAsCompute(self, s->cmp.rs, s->cmp);
+        s->invalidateLiveCmp();
+    }
     s->inEmu = false;
 }
 

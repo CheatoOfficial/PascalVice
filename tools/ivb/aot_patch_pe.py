@@ -1,5 +1,5 @@
 """
-Static AOT PE32+ Recompiler for GTA VI (Scarlett -> Native Intel Sandy Bridge / Ivy Bridge).
+Static AOT PE32+ recompiler for the Scarlett title (Series X -> native Intel Sandy Bridge / Ivy Bridge).
 Uses 12-core two-pass parallel compilation:
   Pass 1 (12 cores): Full CFG + jump-table-safe decode of .pdata & leaf-function gaps,
                      computes all in-place rewrites and exact 16B-aligned trampoline sizes.
@@ -804,7 +804,7 @@ def recompile_one_pe(orig_path: Path, cache_images_dir: Path, prepared_dir: Path
 
 def main():
     ap = argparse.ArgumentParser(description='Generate AVX1 (Sandy Bridge / Ivy Bridge) translated title images for PascalVice legacy CPU mode.')
-    ap.add_argument('--game-dir', default=os.environ.get('GTA6_GAME_DIR', ''),
+    ap.add_argument('--game-dir', default=os.environ.get('LARP_GAME_DIR', ''),
                     help='folder containing game_scarlett_master.exe and the Xbox title DLLs')
     ap.add_argument('--out-dir', default=os.environ.get('VODKA_IVB_OUT_DIR', ''),
                     help='output folder; use <install>\\cache\\images (or point LARP_IVB_DIR at it)')
@@ -814,7 +814,7 @@ def main():
     ap.add_argument('--force', action='store_true', help='translate again what is there already')
     args = ap.parse_args()
     if not args.game_dir or not args.out_dir:
-        ap.error('--game-dir and --out-dir are required (or set GTA6_GAME_DIR and VODKA_IVB_OUT_DIR)')
+        ap.error('--game-dir and --out-dir are required (or set LARP_GAME_DIR and VODKA_IVB_OUT_DIR)')
     game_dir = Path(args.game_dir).expanduser().resolve()
     cache_images_dir = Path(args.out_dir).expanduser().resolve()
     prepared_dir = Path(args.prepared_dir).expanduser().resolve() if args.prepared_dir else cache_images_dir

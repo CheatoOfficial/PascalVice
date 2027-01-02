@@ -318,8 +318,8 @@ fn walk(
         guard = Stretch::behind(&mut stretch, || caller.acquire_read(lock))?;
         taken = Instant::now();
     }
-    let mut groups: HashMap<*const Hosted, Group> = HashMap::new();
-    let mut blocked = HashSet::new();
+    let mut groups: crate::host::FastMap<*const Hosted, Group> = crate::host::FastMap::default();
+    let mut blocked = crate::host::FastSet::default();
     let mut next = 0;
     loop {
         let m = guard.as_ref()?;

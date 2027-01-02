@@ -12,7 +12,7 @@ The launcher runs it by itself on a CPU without AVX2, in the package's own Pytho
 tools\ivb\make-ivb-images.cmd "C:\path\to\game folder" "C:\path\to\PascalVice\cache\images"
 ```
 
-Options / environment: `--game-dir` (`GTA6_GAME_DIR`), `--out-dir` (`VODKA_IVB_OUT_DIR`), `--prepared-dir` (`VODKA_PREPARED_DIR`, optional folder containing `larp-image-<hash16>.dll` prepared by the runtime; when absent the translator performs the identical preparation in Python, including TLS-callback clearing and the Ultra GI table repair).
+Options / environment: `--game-dir` (`LARP_GAME_DIR`), `--out-dir` (`VODKA_IVB_OUT_DIR`), `--prepared-dir` (`VODKA_PREPARED_DIR`, optional folder containing `larp-image-<hash16>.dll` prepared by the runtime; when absent the translator performs the identical preparation in Python, including TLS-callback clearing and the Ultra GI table repair).
 
 ## Files
 

@@ -63,6 +63,22 @@ pub(crate) const CODE: &[Code] = include!("by_hash/code.rs");
 /// `5cbcffe7dfa18da4` + `909d7b7af414d9e0` pipeline pair). Other pipelines using the 909d
 /// pixel program (lamps, taillights, other screens) keep the title's stock 1/L.
 const PHONE_EMISSIVE: &[Code] = &include!("by_hash/phone_emissive.rs");
+/// Opt-in constant 1/24 phone-screen emissive floor (`LARP_PHONE_FLOOR=1`),
+/// adapted from DanShag/deVIant-2 0.4.6 (`73131f8261d5`, GPL-3.0-or-later).
+const PHONE_EMISSIVE_FLOOR: &[Code] = &include!("by_hash/phone_emissive_floor.rs");
+
+fn phone_floor_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_PHONE_FLOOR")
+            .ok()
+            .is_some_and(|v| matches!(v.trim(), "1" | "on" | "true" | "ON" | "TRUE"))
+    })
+}
+
+fn active_phone_emissive() -> &'static [Code] {
+    if phone_floor_enabled() { PHONE_EMISSIVE_FLOOR } else { PHONE_EMISSIVE }
+}
 
 thread_local! {
     static PHONE_EMISSIVE_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -218,7 +234,7 @@ pub(crate) fn replace_code(code: &mut [u8]) {
     let fnv = code_key(code);
     let phone = PHONE_EMISSIVE_ON.with(|on| on.get());
     let rules: Vec<&Code> = code_rules_for(len, fnv)
-        .chain(PHONE_EMISSIVE.iter().filter(move |r| phone && r.len == len && r.fnv == fnv))
+        .chain(active_phone_emissive().iter().filter(move |r| phone && r.len == len && r.fnv == fnv))
         .collect();
     apply_code_rules(code, rules);
 }

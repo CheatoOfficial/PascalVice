@@ -1719,7 +1719,7 @@ impl Module {
         if max_pairs < 2 || sites.len() < 2 {
             return;
         }
-        let mut by_block: HashMap<usize, Vec<ExchangeSite>> = HashMap::new();
+        let mut by_block: FxHashMap<usize, Vec<ExchangeSite>> = FxHashMap::default();
         for &site in sites {
             by_block.entry(site.block).or_default().push(site);
         }
@@ -1797,7 +1797,8 @@ impl Module {
                     used_pairs = cand.pairs;
                     continue;
                 }
-                let mut pos_in_post: HashMap<u32, usize> = HashMap::with_capacity(post.len());
+                let mut pos_in_post: FxHashMap<u32, usize> =
+                    FxHashMap::with_capacity_and_hasher(post.len(), Default::default());
                 for (i, &id) in post.iter().enumerate() {
                     pos_in_post.insert(id, i);
                 }

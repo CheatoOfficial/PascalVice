@@ -176,15 +176,50 @@ fn asynchronous() -> bool {
     super::apu::asynchronous()
 }
 
+pub(crate) fn wake_none(count: &AtomicU32) {
+    // SAFETY: `count` is a live `AtomicU32`; waiters sleep on its address.
+    unsafe {
+        windows_sys::Win32::System::Threading::WakeByAddressAll(std::ptr::from_ref(count).cast());
+    }
+}
+
 pub(crate) fn wait_until_none(count: &AtomicU32, what: &str) {
+    use windows_sys::Win32::System::Threading::WaitOnAddress;
+
+    const WARN_AFTER: Duration = Duration::from_secs(5);
     let since = std::time::Instant::now();
     let mut said = false;
-    while count.load(Ordering::Acquire) != 0 {
-        if !said && since.elapsed() > std::time::Duration::from_secs(5) {
-            said = true;
-            tracing::error!(what, left = count.load(Ordering::Relaxed), "audio: still waiting after 5 s for worker threads to drain");
+    loop {
+        let current = count.load(Ordering::Acquire);
+        if current == 0 {
+            return;
         }
-        std::thread::sleep(std::time::Duration::from_millis(1));
+        let timeout_ms = if said {
+            u32::MAX
+        } else {
+            let remaining = WARN_AFTER.saturating_sub(since.elapsed());
+            if remaining.is_zero() {
+                said = true;
+                tracing::error!(
+                    what,
+                    left = current,
+                    "audio: still waiting after 5 s for worker threads to drain"
+                );
+                u32::MAX
+            } else {
+                (remaining.as_millis().clamp(1, u32::MAX as u128)) as u32
+            }
+        };
+        // SAFETY: `count` and `current` are valid 4-byte `u32` values for the
+        // duration of the call; spurious wakes and timeouts re-check `count`.
+        unsafe {
+            WaitOnAddress(
+                std::ptr::from_ref(count).cast(),
+                std::ptr::from_ref(&current).cast(),
+                size_of::<u32>(),
+                timeout_ms,
+            );
+        }
     }
 }
 
@@ -1132,6 +1167,34 @@ fn full_stream_parks_until_one_completion_and_drains_after_the_last() {
     deactivate.join().unwrap();
     let state = blocks.state.lock().unwrap();
     assert_eq!((state.in_flight, state.waiters), (0, 0));
+}
+
+#[cfg(test)]
+#[test]
+fn wait_until_none_wakes_on_last_decrement() {
+    use std::sync::{Arc, mpsc};
+
+    let immediate = AtomicU32::new(0);
+    wait_until_none(&immediate, "test immediate");
+
+    let count = Arc::new(AtomicU32::new(2));
+    let waiter = Arc::clone(&count);
+    let (done_tx, done_rx) = mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        wait_until_none(&waiter, "test drain");
+        done_tx.send(()).unwrap();
+    });
+
+    // Give the waiter a moment to enter WaitOnAddress before decrementing.
+    std::thread::sleep(Duration::from_millis(10));
+    assert_eq!(count.fetch_sub(1, Ordering::AcqRel), 2);
+    assert!(done_rx.try_recv().is_err(), "still one in flight");
+
+    if count.fetch_sub(1, Ordering::AcqRel) == 1 {
+        wake_none(&count);
+    }
+    done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    handle.join().unwrap();
 }
 
 #[cfg(test)]

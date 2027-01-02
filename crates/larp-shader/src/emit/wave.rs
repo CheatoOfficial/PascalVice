@@ -13,6 +13,8 @@
 
 use std::collections::HashMap;
 
+use super::bitcode::FxHashMap;
+
 use crate::gfx10::{Dpp, Fields, NULL, Operand};
 use crate::ir::{EXEC, Inst, Program, Reg, Value};
 
@@ -275,8 +277,8 @@ fn simulate(insts: &[Inst], wave: u32, saved: Value) -> HashMap<Value, Shape> {
         u64::from(u32::MAX)
     };
     let mut exec = all;
-    let mut vec: HashMap<Value, Vec<Sym>> = HashMap::new();
-    let mut uni: HashMap<Value, Sym> = HashMap::new();
+    let mut vec: FxHashMap<Value, Vec<Sym>> = FxHashMap::default();
+    let mut uni: FxHashMap<Value, Sym> = FxHashMap::default();
     // Masks the section derives from the saved EXEC (`s_and` with it).
     let mut masked = vec![saved];
     for inst in insts {
@@ -343,8 +345,8 @@ fn simulate(insts: &[Inst], wave: u32, saved: Value) -> HashMap<Value, Shape> {
             continue;
         };
         let lanes = |op: &Operand,
-                     vec: &HashMap<Value, Vec<Sym>>,
-                     uni: &HashMap<Value, Sym>|
+                     vec: &FxHashMap<Value, Vec<Sym>>,
+                     uni: &FxHashMap<Value, Sym>|
          -> Vec<Sym> {
             let one = |s: Sym| vec![s; wave as usize];
             match *op {
@@ -690,8 +692,8 @@ fn constant(inst: &Inst) -> Option<u64> {
 
 /// The shape of each value, where every lane agrees on one.
 fn shapes(
-    vec: HashMap<Value, Vec<Sym>>,
-    uni: HashMap<Value, Sym>,
+    vec: FxHashMap<Value, Vec<Sym>>,
+    uni: FxHashMap<Value, Sym>,
     wave: u32,
 ) -> HashMap<Value, Shape> {
     let all = if wave == 64 {

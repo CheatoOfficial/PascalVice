@@ -50,7 +50,7 @@
 //! Which passes run is `emit::shader_opt()` (`LARP_SHADER_OPT`), part of
 //! the translation and so of the shader cache's key.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 
 use super::{
@@ -1332,7 +1332,7 @@ impl Module {
         let mut peak = 0usize;
         let mut peak_in_blk = vec![0usize; nb];
         let mut live_cross = vec![0u64; words];
-        let mut live_local: HashSet<u32> = HashSet::new();
+        let mut live_local: FxHashSet<u32> = FxHashSet::default();
         for &b in &tree.order {
             let mut cross_cnt = 0usize;
             if words > 0 {
@@ -1777,7 +1777,7 @@ impl Module {
             return 0;
         }
         let tree = self.dominator_tree();
-        let mut keys: HashMap<Key, usize> = HashMap::new();
+        let mut keys: FxHashMap<Key, usize> = FxHashMap::default();
         let mut values: Vec<u32> = Vec::new();
         let mut numbers = vec![None::<usize>; self.insts.len()];
         let mut heap_handles = 0usize;
@@ -2389,8 +2389,8 @@ impl Module {
         };
         let reached = self.reached();
         let blocks = || self.blocks.iter().enumerate().filter(|(b, _)| reached[*b]);
-        let mut joins = HashMap::new();
-        let mut channels = HashMap::<u32, u32>::new();
+        let mut joins = FxHashMap::default();
+        let mut channels = FxHashMap::<u32, u32>::default();
         for (block, b) in blocks() {
             joins.extend(b.phis.iter().map(|&id| (V::Inst(id), block)));
             for &id in &b.body {
@@ -4400,7 +4400,7 @@ impl Module {
         self.uniform_value(x, uniform).then_some(x)
     }
 
-    fn quad_float_read(&self, v: V, reads: &HashSet<V>) -> Option<(V, u64)> {
+    fn quad_float_read(&self, v: V, reads: &FxHashSet<V>) -> Option<(V, u64)> {
         let &Op::Cast(Cast::Bitcast, read) = self.op_of(v)? else {
             return None;
         };
@@ -4416,7 +4416,7 @@ impl Module {
         (self.int_value(code) == Some(122)).then_some((x, lane))
     }
 
-    fn quad_difference(&self, i: u32, reads: &HashSet<V>) -> Option<(V, u32, u32)> {
+    fn quad_difference(&self, i: u32, reads: &FxHashSet<V>) -> Option<(V, u32, u32)> {
         let inst = &self.insts[i as usize];
         let Op::Bin(Bin::Sub, a, b) = inst.op else {
             return None;
@@ -4442,8 +4442,8 @@ impl Module {
             if !self.whole_quad.contains(&block) {
                 continue;
             }
-            let mut reads = HashSet::new();
-            let mut floats = HashMap::new();
+            let mut reads = FxHashSet::default();
+            let mut floats = FxHashMap::default();
             for i in std::mem::take(&mut self.blocks[block].body) {
                 if let Some((x, opcode, lane)) = self.quad_difference(i, &reads) {
                     let (float, i32t) = (self.float(), self.int(32));
@@ -6797,7 +6797,7 @@ impl Module {
             }
             b
         };
-        let mut keys = HashMap::new();
+        let mut keys = FxHashMap::default();
         let mut values = Vec::<DescriptorValue>::new();
         let mut in_loop_uses = Vec::<u32>::new();
         let mut numbers = vec![None::<usize>; self.insts.len()];
@@ -9144,7 +9144,7 @@ impl Module {
     fn split_integer_lifetime(&mut self, b: usize, min_gap: usize) {
         let body = std::mem::take(&mut self.blocks[b].body);
         let mut last = FxHashMap::default();
-        let mut pinned = HashSet::new();
+        let mut pinned = FxHashSet::default();
         let mut out = Vec::with_capacity(body.len());
         for (pos, &id) in body.iter().enumerate() {
             for_each_operand(&self.insts[id as usize].op, |v| {
@@ -10521,7 +10521,7 @@ impl Module {
             };
             let op_fmax = self.i32(35);
             let flt_min = self.f32(f32::MIN_POSITIVE.to_bits());
-            let mut by_block: HashMap<usize, Vec<(u32, u32)>> = HashMap::new();
+            let mut by_block: FxHashMap<usize, Vec<(u32, u32)>> = FxHashMap::default();
             for (b, r_id, dot) in clamp_sites {
                 let clamp_id = self.insts.len() as u32;
                 self.insts.push(Inst {
@@ -11331,7 +11331,7 @@ impl Module {
                     continue;
                 };
                 let mut stack = vec![(t, true), (f, false)];
-                let mut seen = HashSet::new();
+                let mut seen = FxHashSet::default();
                 while let Some((val, want)) = stack.pop() {
                     let V::Inst(u) = val else {
                         continue;
@@ -15805,7 +15805,7 @@ mod tests {
             fast_fp: false,
         };
         let mut set = InstSet::default();
-        let mut ref_map: HashMap<RefKey, V> = HashMap::new();
+        let mut ref_map: std::collections::HashMap<RefKey, V> = std::collections::HashMap::new();
         let mut active: Vec<(u64, u32, RefKey)> = Vec::new();
         let mut rng = 0x9e37_79b9_7f4a_7c15u64;
         let mut next = || {

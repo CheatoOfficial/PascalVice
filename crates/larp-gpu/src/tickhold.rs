@@ -735,35 +735,60 @@ pub(crate) fn roomy() -> bool {
     ROOMY.load(Relaxed) && *ON.get_or_init(|| env_default_on_quiet("LARP_TICK_HOLD_VSYNC"))
 }
 
-pub(crate) fn tick(frame: u64, keep: bool, slept: u64) -> u64 {
-    let before = us(Instant::now());
-    let at = if keep {
-        let mut hold = hold();
-        if hold.stuck() {
-            give_up();
-        }
-        hold.plan(frame, before)
-    } else {
-        None
-    };
-    if let Some(at) = at {
-        let _zone = larp_tracy::zone!("the layer's hold before the game tick");
-        crate::frame::sleep_precise_tail(Duration::from_micros((at - before) as u64), Duration::from_micros(500));
+fn plan_if_needed(hold: &mut Hold, frame: u64, now: i64, keep: bool, cpu_bound: bool) -> Option<i64> {
+    if !keep || cpu_bound {
+        return None;
     }
-    let now = us(Instant::now());
-    let held = if at.is_some() { now - before } else { 0 };
-    let each = crate::dlssfg::generated_each();
-    let mut hold = hold();
+    if hold.stuck() {
+        give_up();
+    }
+    hold.plan(frame, now)
+}
+
+fn finish_tick(
+    hold: &mut Hold,
+    frame: u64,
+    before: i64,
+    now: i64,
+    held: i64,
+    keep: bool,
+    cpu_bound: bool,
+    slept: u64,
+    each: u32,
+) {
     hold.generated(each);
-    let look = if keep { held } else { hold.would(frame, before - slept as i64) };
-    USEFUL.store(hold.useful(look), Relaxed);
-    LENDS.store(hold.lend.tick(look), Relaxed);
+    if !cpu_bound {
+        let look = if keep { held } else { hold.would(frame, before - slept as i64) };
+        USEFUL.store(hold.useful(look), Relaxed);
+        LENDS.store(hold.lend.tick(look), Relaxed);
+    }
     hold.began(frame, now, held);
     let refresh = REFRESH_US.load(Relaxed);
     if refresh != 0 {
         let room = hold.roomy(i64::from(refresh), i64::from(each) + 1);
         ROOMY.store(room, Relaxed);
     }
+}
+
+pub(crate) fn tick(frame: u64, keep: bool, slept: u64) -> u64 {
+    let before = us(Instant::now());
+    let cpu_bound = crate::reflex::cpu_bound();
+    let mut guard = hold();
+    let at = plan_if_needed(&mut guard, frame, before, keep, cpu_bound);
+    let (now, held) = if let Some(at) = at {
+        drop(guard);
+        {
+            let _zone = larp_tracy::zone!("the layer's hold before the game tick");
+            crate::frame::sleep_precise_tail(Duration::from_micros((at - before) as u64), Duration::from_micros(500));
+        }
+        let now = us(Instant::now());
+        guard = hold();
+        (now, now - before)
+    } else {
+        (before, 0)
+    };
+    let each = crate::dlssfg::generated_each();
+    finish_tick(&mut guard, frame, before, now, held, keep, cpu_bound, slept, each);
     held as u64
 }
 
@@ -1322,5 +1347,65 @@ mod tests {
         assert_eq!(hold.lend.rests, PAUSES[1]);
         hold.generated(3);
         assert_eq!(hold.lend.rests, PAUSES[0]);
+    }
+
+    #[test]
+    fn cpu_bound_skips_tick_hold_plan_and_preserves_gpu_tracking() {
+        let mut t = Title::new(3_000);
+        // Warm up GPU-bound history so `plan` actively wants to hold ticks.
+        for i in 0..80 {
+            t.frame(11_000 + jitter(i, 800), 9_000, 26_000, true);
+        }
+        let frame = t.begun.len() as u64 + 1;
+        let ready = t.free[0];
+        t.tell(ready);
+        let planned_gpu = plan_if_needed(&mut t.hold, frame, ready, true, false);
+        assert!(planned_gpu.is_some(), "expected GPU-bound hold when cpu_bound == false");
+        // Consume the planned frame cleanly as a normal tick does before switching to cpu_bound.
+        t.hold.began(frame, ready, 0);
+
+        // Next tick with `cpu_bound == true`: planning returns `None`, `stuck` does not advance,
+        // `counted` stays `None`, and `finish_tick` still updates GPU-free tracking (`ways`, `lead`, `counts.ticks`).
+        let cpu_frame = frame + 1;
+        let cpu_ready = ready + 26_000;
+        t.hold.stuck = STUCK - 1;
+        t.hold.presents.push_back((frame, STOOD + 1_000));
+        assert_eq!(plan_if_needed(&mut t.hold, cpu_frame, cpu_ready, true, true), None);
+        assert_eq!(t.hold.stuck, STUCK - 1);
+
+        let ways_before = t.hold.ways.len();
+        let ticks_before = t.hold.counts.ticks;
+        let prev_useful = USEFUL.load(Relaxed);
+        let prev_lends = LENDS.load(Relaxed);
+        finish_tick(&mut t.hold, cpu_frame, cpu_ready, cpu_ready, 0, true, true, 0, 0);
+        assert_eq!(t.hold.counts.ticks, ticks_before + 1);
+        assert!(t.hold.ways.len() >= ways_before);
+        assert_eq!(t.hold.ways.back().map(|w| (w.frame, w.began, w.counted)), Some((cpu_frame, cpu_ready, None)));
+        assert!(t.hold.lead.is_some());
+        assert_eq!(USEFUL.load(Relaxed), prev_useful);
+        assert_eq!(LENDS.load(Relaxed), prev_lends);
+
+        // Once CPU-bound ends, `plan_if_needed` immediately resumes holding.
+        let next_frame = cpu_frame + 1;
+        let next_ready = cpu_ready + 26_000;
+        assert!(plan_if_needed(&mut t.hold, next_frame, next_ready, true, false).is_some());
+    }
+
+    #[test]
+    fn tick_skips_hold_when_reflex_cpu_bound_is_set() {
+        {
+            let mut h = hold();
+            let last = Way { frame: 40, done: 100_000, ..Way::default() };
+            *h = Hold { last: Some(last), lead: Some(25_000), ..Hold::new(2_000) };
+            h.needs.extend([None; WINDOW]);
+            h.works.extend([42_000; PERIODS]);
+            h.presents.extend([(38, 9_000), (39, 100), (40, 100)]);
+        }
+        crate::reflex::set_cpu_bound_for_test(true);
+        let held = tick(41, true, 0);
+        crate::reflex::set_cpu_bound_for_test(false);
+        assert_eq!(held, 0);
+        assert_eq!(hold().ways.back().map(|w| (w.frame, w.counted)), Some((41, None)));
+        *hold() = Hold::new(MARGIN_US);
     }
 }

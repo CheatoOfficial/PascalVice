@@ -977,6 +977,8 @@ pub fn with_recording_priority<T>(record: impl FnOnce() -> T) -> T {
     )
 }
 
+static PRIORITY_EPOCH: AtomicU64 = AtomicU64::new(0);
+
 /// The priority of one thread that others go ahead of, lifted while a switch is
 /// on: one that is as high already, or higher, keeps its own. The thread itself
 /// asks, again and again.
@@ -985,6 +987,18 @@ pub struct Lift {
     to: i32,
     /// What it was given here, and what it had in place of that.
     given: Option<(i32, i32)>,
+    /// Last priority observed or applied for this thread, plus the state
+    /// (`lifted`, `to`, and `PRIORITY_EPOCH`) under which it held.
+    cached: Option<CachedPriority>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CachedPriority {
+    has: i32,
+    lifted: bool,
+    to: i32,
+    epoch: u64,
+    remaining: u16,
 }
 
 impl Default for Lift {
@@ -994,6 +1008,8 @@ impl Default for Lift {
 }
 
 impl Lift {
+    const REFRESH_INTERVAL: u16 = 256;
+
     /// To the normal priority.
     pub const fn new() -> Self {
         Self::to(windows_sys::Win32::System::Threading::THREAD_PRIORITY_NORMAL)
@@ -1001,7 +1017,7 @@ impl Lift {
 
     /// To this one, the normal priority or above.
     pub const fn to(priority: i32) -> Self {
-        Self { to: priority, given: None }
+        Self { to: priority, given: None, cached: None }
     }
 
     /// From the next [`Self::apply`] on ahead of the normal priority, or just
@@ -1013,18 +1029,68 @@ impl Lift {
 
     /// On the thread itself. What it has now, and its own priority.
     pub fn apply(&mut self, lifted: bool) -> (i32, i32) {
+        use std::sync::atomic::Ordering::Acquire;
         use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, SetThreadPriority};
-        // SAFETY: the pseudo-handle is used synchronously on the calling thread.
-        let now = unsafe { GetThreadPriority(GetCurrentThread()) };
+        self.apply_with_epoch(
+            lifted,
+            PRIORITY_EPOCH.load(Acquire),
+            // SAFETY: the pseudo-handle is used synchronously on the calling thread.
+            || unsafe { GetThreadPriority(GetCurrentThread()) },
+            // SAFETY: as above.
+            |to| unsafe { SetThreadPriority(GetCurrentThread(), to) != 0 },
+        )
+    }
+
+    #[cfg(test)]
+    fn apply_with(
+        &mut self,
+        lifted: bool,
+        get_prio: impl FnMut() -> i32,
+        set_prio: impl FnMut(i32) -> bool,
+    ) -> (i32, i32) {
+        self.apply_with_epoch(lifted, 0, get_prio, set_prio)
+    }
+
+    fn apply_with_epoch(
+        &mut self,
+        lifted: bool,
+        epoch: u64,
+        mut get_prio: impl FnMut() -> i32,
+        mut set_prio: impl FnMut(i32) -> bool,
+    ) -> (i32, i32) {
+        if let Some(cached) = self.cached.as_mut()
+            && cached.lifted == lifted
+            && cached.to == self.to
+            && cached.epoch == epoch
+            && cached.remaining > 0
+        {
+            cached.remaining -= 1;
+            let has = cached.has;
+            return (has, self.given.map_or(has, |(_, own)| own));
+        }
+        let now = get_prio();
         if now == i32::MAX {
+            self.cached = None;
             return (now, now); // (It could not be told.)
         }
         let set = self.step(now, lifted);
-        // SAFETY: as above.
-        let has = match set {
-            Some(to) if unsafe { SetThreadPriority(GetCurrentThread(), to) } != 0 => to,
-            _ => now,
+        let (has, cacheable) = match set {
+            Some(to) => {
+                if set_prio(to) {
+                    (to, true)
+                } else {
+                    (now, false)
+                }
+            }
+            None => (now, true),
         };
+        self.cached = cacheable.then_some(CachedPriority {
+            has,
+            lifted,
+            to: self.to,
+            epoch,
+            remaining: Self::REFRESH_INTERVAL - 1,
+        });
         (has, self.given.map_or(has, |(_, own)| own))
     }
 
@@ -1204,6 +1270,7 @@ fn set_thread_priority(
             ensure_title_audio(priority, register);
         }
     }
+    PRIORITY_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Release);
     result
 }
 
@@ -1486,6 +1553,141 @@ pub(crate) mod tests {
             assert_eq!((lift.apply(false), has(), lift.lifted()), ((-1, -1), -1, false));
         });
         apart.join().unwrap();
+    }
+
+    #[test]
+    fn repeated_unlifted_and_lifted_noop_calls_avoid_redundant_get_prio_calls() {
+        use std::cell::Cell;
+
+        let prio = Cell::new(-1);
+        let gets = Cell::new(0usize);
+        let sets = Cell::new(0usize);
+        let get = || {
+            gets.set(gets.get() + 1);
+            prio.get()
+        };
+        let set = |to| {
+            sets.set(sets.get() + 1);
+            prio.set(to);
+            true
+        };
+
+        let mut lift = super::Lift::new();
+        for _ in 0..super::Lift::REFRESH_INTERVAL {
+            assert_eq!(lift.apply_with(false, get, set), (-1, -1));
+            assert!(!lift.lifted());
+        }
+        assert_eq!(gets.get(), 1);
+        assert_eq!(sets.get(), 0);
+
+        // Periodic refresh fires on the next call, observing any external drift.
+        prio.set(-2);
+        assert_eq!(lift.apply_with(false, get, set), (-2, -2));
+        assert_eq!(gets.get(), 2);
+        assert_eq!(sets.get(), 0);
+
+        // Repeated lifted calls likewise skip redundant get_prio queries.
+        assert_eq!(lift.apply_with(true, get, set), (0, -2));
+        assert_eq!(gets.get(), 3);
+        assert_eq!(sets.get(), 1);
+        for _ in 1..super::Lift::REFRESH_INTERVAL {
+            assert_eq!(lift.apply_with(true, get, set), (0, -2));
+            assert!(lift.lifted());
+        }
+        assert_eq!(gets.get(), 3);
+        assert_eq!(sets.get(), 1);
+
+        // Periodic refresh after lifted interval re-queries get_prio without extra sets.
+        assert_eq!(lift.apply_with(true, get, set), (0, -2));
+        assert_eq!(gets.get(), 4);
+        assert_eq!(sets.get(), 1);
+    }
+
+    #[test]
+    fn lift_restore_aim_and_epoch_transitions_match_baseline() {
+        use std::cell::Cell;
+
+        let prio = Cell::new(-1);
+        let gets = Cell::new(0usize);
+        let sets = Cell::new(0usize);
+        let get = || {
+            gets.set(gets.get() + 1);
+            prio.get()
+        };
+        let set = |to| {
+            sets.set(sets.get() + 1);
+            prio.set(to);
+            true
+        };
+
+        let mut lift = super::Lift::new();
+        assert_eq!(lift.apply_with_epoch(false, 10, get, set), (-1, -1));
+        assert_eq!(lift.apply_with_epoch(true, 10, get, set), (0, -1));
+        assert_eq!((prio.get(), lift.lifted()), (0, true));
+
+        // Aim change forces a refresh and raises to ABOVE_NORMAL while keeping own = -1.
+        lift.aim(true);
+        assert_eq!(lift.apply_with_epoch(true, 10, get, set), (1, -1));
+        assert_eq!((prio.get(), lift.lifted()), (1, true));
+
+        // Restoring queries live priority and restores own = -1.
+        assert_eq!(lift.apply_with_epoch(false, 10, get, set), (-1, -1));
+        assert_eq!((prio.get(), lift.lifted()), (-1, false));
+
+        // An HLE SetThreadPriority epoch bump immediately invalidates the cache.
+        assert_eq!(lift.apply_with_epoch(false, 10, get, set), (-1, -1));
+        let gets_before_bump = gets.get();
+        prio.set(2);
+        assert_eq!(lift.apply_with_epoch(false, 11, get, set), (2, 2));
+        assert_eq!(gets.get(), gets_before_bump + 1);
+        assert_eq!(lift.apply_with_epoch(true, 11, get, set), (2, 2));
+        assert!(!lift.lifted());
+
+        // External raise while lifted is preserved on restore instead of clobbering.
+        prio.set(-1);
+        lift.aim(false);
+        assert_eq!(lift.apply_with_epoch(true, 12, get, set), (0, -1));
+        prio.set(2);
+        assert_eq!(lift.apply_with_epoch(false, 12, get, set), (2, 2));
+        assert!(!lift.lifted());
+        assert_eq!(prio.get(), 2);
+    }
+
+    #[test]
+    fn lift_cache_handles_get_and_set_failures_without_stale_state() {
+        use std::cell::Cell;
+
+        let prio = Cell::new(-1);
+        let fail_get = Cell::new(true);
+        let fail_set = Cell::new(true);
+        let gets = Cell::new(0usize);
+        let get = || {
+            gets.set(gets.get() + 1);
+            if fail_get.get() { i32::MAX } else { prio.get() }
+        };
+        let set = |to| {
+            if fail_set.get() {
+                false
+            } else {
+                prio.set(to);
+                true
+            }
+        };
+
+        let mut lift = super::Lift::new();
+        // Error from get_prio is never cached.
+        assert_eq!(lift.apply_with(false, get, set), (i32::MAX, i32::MAX));
+        fail_get.set(false);
+        assert_eq!(lift.apply_with(false, get, set), (-1, -1));
+        assert_eq!(gets.get(), 2);
+
+        // Failed set_prio is not cached, so a subsequent call retries cleanly.
+        assert_eq!(lift.apply_with(true, get, set), (-1, -1));
+        assert_eq!(gets.get(), 3);
+        fail_set.set(false);
+        assert_eq!(lift.apply_with(true, get, set), (0, -1));
+        assert_eq!(gets.get(), 4);
+        assert_eq!(prio.get(), 0);
     }
 
     #[test]

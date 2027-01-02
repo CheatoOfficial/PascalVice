@@ -10,7 +10,7 @@
 use std::mem::MaybeUninit;
 use std::time::{Duration, Instant};
 use std::sync::atomic::AtomicU32;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use crate::object::{self, DESCRIPTOR_HEAP, E_INVALIDARG, HRESULT, Iid, Object, Table, This, guid};
 use crate::resource::{Memory, PAGEABLE_IIDS};
@@ -174,7 +174,7 @@ impl Heap {
         }
         let h = Arc::new(h);
         if !self.samplers() {
-            let mut heaps = VIEW_HEAPS.lock().unwrap_or_else(|e| e.into_inner());
+            let mut heaps = VIEW_HEAPS.write().unwrap_or_else(|e| e.into_inner());
             heaps.retain(|(_, heap)| heap.strong_count() != 0);
             heaps.push((self.start, Arc::downgrade(&h)));
         }
@@ -264,7 +264,7 @@ struct HeapSnapshot {
 /// A reset can run while the title destroys a descriptor heap. Pin just
 /// the host heap for the scan, without reading through a title pointer or
 /// holding a registry lock while waiting for individual slots.
-static VIEW_HEAPS: Mutex<Vec<(u64, Weak<host::HostHeap>)>> = Mutex::new(Vec::new());
+static VIEW_HEAPS: RwLock<Vec<(u64, Weak<host::HostHeap>)>> = RwLock::new(Vec::new());
 
 #[derive(Default)]
 pub(crate) struct AliasHolders {
@@ -300,7 +300,7 @@ impl AliasHolders {
 
 pub(crate) fn alias_holders(heap: usize, candidates: &std::collections::HashSet<usize>) -> AliasHolders {
     let views: Vec<_> = VIEW_HEAPS
-        .lock()
+        .read()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
         .filter_map(|(_, h)| h.upgrade())
@@ -329,7 +329,7 @@ fn alias_report_rechecks_only_published_object_generations() {
 pub(crate) fn unmake_reset_views(keys: &std::collections::HashSet<u64>) -> u32 {
     let start_walk = std::time::Instant::now();
     let heaps: Vec<_> = VIEW_HEAPS
-        .lock()
+        .read()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
         .filter_map(|(start, heap)| Some((*start, heap.upgrade()?)))
@@ -873,7 +873,7 @@ const fn ownerless_cap() -> usize {
     1 << 20
 }
 
-static VIEWS: std::sync::Mutex<Views> = std::sync::Mutex::new(Views {
+static VIEWS: std::sync::RwLock<Views> = std::sync::RwLock::new(Views {
     live: Some(&LIVE_VIEWS),
     list: Vec::new(),
     index: std::collections::BTreeMap::new(),
@@ -1072,7 +1072,7 @@ fn shape_lookup(shape: &Shape) -> ShapeFound {
 fn number_new_shape(shape: Shape, h: u64) -> Option<u32> {
     #[cfg(feature = "diagnostics")]
     SHAPES_NUMBERED[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let n = VIEWS.lock().unwrap_or_else(|e| e.into_inner()).shape(shape, h)?;
+    let n = VIEWS.write().unwrap_or_else(|e| e.into_inner()).shape(shape, h)?;
     cache_shape(shape, h, n);
     Some(n)
 }
@@ -1307,7 +1307,7 @@ impl Views {
         self.index.remove(view);
         self.list[i as usize].1 = ((generation + 1) & GENERATIONS).max(1);
         self.free.push(i);
-        let mut ended = ENDED.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ended = ENDED.write().unwrap_or_else(|e| e.into_inner());
         if ended.len() == ENDED_LOG {
             ended.pop_front();
         }
@@ -1333,7 +1333,7 @@ fn words_for(mut view: View) -> [u32; 2] {
         }
         _ => {}
     }
-    VIEWS.lock().unwrap_or_else(|e| e.into_inner()).entry(view)
+    VIEWS.write().unwrap_or_else(|e| e.into_inner()).entry(view)
 }
 
 /// The view descriptor is already normalized. Only the record uses the
@@ -1369,7 +1369,7 @@ fn words_for_placed_normalized(view: &View) -> [u32; 2] {
             return placed_words(n, address);
         }
     }
-    VIEWS.lock().unwrap_or_else(|e| e.into_inner()).entry(canonical())
+    VIEWS.write().unwrap_or_else(|e| e.into_inner()).entry(canonical())
 }
 
 /// For the memory line: the distinct views kept ([`Views`]), those of them
@@ -1383,7 +1383,7 @@ fn words_for_placed_normalized(view: &View) -> [u32; 2] {
 #[cfg(feature = "diagnostics")]
 pub(crate) fn views_kept() -> [u64; 8] {
     use std::sync::atomic::Ordering::Relaxed;
-    let views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    let views = VIEWS.read().unwrap_or_else(|e| e.into_inner());
     let each = size_of::<(View, u32)>() as u64;
     let shape = size_of::<Shape>() as u64;
     let (mut constants, mut placed) = (0, 0);
@@ -1449,14 +1449,17 @@ impl View {
 /// statement its slots stay null, which read the zeros its copy would hold.
 static WAITING: std::sync::Mutex<std::collections::BTreeMap<usize, Vec<u64>>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
+static HAS_WAITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Textures given their host copy since [`make_waiting`] last ran.
 static MADE_LATE: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+static HAS_MADE_LATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Textures the title fills and has stated written whose view a slot made
 /// inside a submission's drain was found to hold, with no host copy
 /// ([`stated_late`]): the next submission makes their copies.
 static STATED_LATE: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+static HAS_STATED_LATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// A slot made inside a submission's drain holds a view of `resource`, a
 /// texture the title fills and has stated written, which has no host copy.
@@ -1468,11 +1471,16 @@ static STATED_LATE: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::ne
 /// stated written before the slot was waiting: that statement found no slot
 /// (`host::HostHeap::mirror_by`).
 pub(crate) fn stated_late(resource: usize) {
-    STATED_LATE.lock().unwrap_or_else(|e| e.into_inner()).push(resource);
+    let mut stated = STATED_LATE.lock().unwrap_or_else(|e| e.into_inner());
+    stated.push(resource);
+    HAS_STATED_LATE.store(true, std::sync::atomic::Ordering::Release);
 }
 
 /// Whether slots wait for the host copy of texture `resource` ([`WAITING`]).
 pub(crate) fn waits(resource: usize) -> bool {
+    if !HAS_WAITING.load(std::sync::atomic::Ordering::Acquire) {
+        return false;
+    }
     WAITING.lock().unwrap_or_else(|e| e.into_inner()).get(&resource).is_some_and(|slots| !slots.is_empty())
 }
 
@@ -1513,10 +1521,9 @@ pub(crate) fn makings_line() {
 /// Title texture `resource` was given its host copy (called under that
 /// texture's own lock: nothing else is locked here).
 pub(crate) fn texture_made(resource: usize) {
-    MADE_LATE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push(resource);
+    let mut made = MADE_LATE.lock().unwrap_or_else(|e| e.into_inner());
+    made.push(resource);
+    HAS_MADE_LATE.store(true, std::sync::atomic::Ordering::Release);
 }
 
 /// The slot at `handle` was written with a view of texture `resource`,
@@ -1531,6 +1538,7 @@ fn wait_for(resource: usize, handle: u64) {
         if !slots.contains(&handle) {
             slots.push(handle);
         }
+        HAS_WAITING.store(true, std::sync::atomic::Ordering::Release);
         slots.len() > MOST
     };
     if many {
@@ -1549,16 +1557,41 @@ fn wait_for(resource: usize, handle: u64) {
 pub(crate) fn make_waiting() {
     // The copies a drain left to this submission ([`stated_late`]), first:
     // each making notes its texture made, for the slots below.
-    let stated = std::mem::take(&mut *STATED_LATE.lock().unwrap_or_else(|e| e.into_inner()));
-    for resource in stated {
-        crate::resource::host_copy_stated(resource as This);
+    if HAS_STATED_LATE.load(std::sync::atomic::Ordering::Acquire) {
+        let stated = {
+            let mut guard = STATED_LATE.lock().unwrap_or_else(|e| e.into_inner());
+            let taken = std::mem::take(&mut *guard);
+            HAS_STATED_LATE.store(false, std::sync::atomic::Ordering::Release);
+            taken
+        };
+        for resource in stated {
+            crate::resource::host_copy_stated(resource as This);
+        }
     }
-    let made = std::mem::take(&mut *MADE_LATE.lock().unwrap_or_else(|e| e.into_inner()));
+    if !HAS_MADE_LATE.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
+    let made = {
+        let mut guard = MADE_LATE.lock().unwrap_or_else(|e| e.into_inner());
+        let taken = std::mem::take(&mut *guard);
+        HAS_MADE_LATE.store(false, std::sync::atomic::Ordering::Release);
+        taken
+    };
+    if made.is_empty() || !HAS_WAITING.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
     for resource in made {
-        let handles = WAITING
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&resource);
+        if !HAS_WAITING.load(std::sync::atomic::Ordering::Acquire) {
+            break;
+        }
+        let handles = {
+            let mut waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
+            let removed = waiting.remove(&resource);
+            if waiting.is_empty() {
+                HAS_WAITING.store(false, std::sync::atomic::Ordering::Release);
+            }
+            removed
+        };
         for handle in handles.into_iter().flatten() {
             // Only if the slot still holds a view of that texture: the
             // title may have written it since (and a view of another
@@ -1909,8 +1942,8 @@ pub(crate) fn records_line(frames: f64) {
 /// slot's view reads without a draw naming the slot (`crate::draw`'s pass
 /// over the buffer views shaders pick by index): it hears of a release
 /// here. A table's entry hears of it at once (`stage::forgot`).
-static ENDED: std::sync::Mutex<std::collections::VecDeque<(u64, u32)>> =
-    std::sync::Mutex::new(std::collections::VecDeque::new());
+static ENDED: std::sync::RwLock<std::collections::VecDeque<(u64, u32)>> =
+    std::sync::RwLock::new(std::collections::VecDeque::new());
 static ENDED_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Entries [`ENDED`] keeps: after more releases than this between two asks,
 /// the asker is told that it does not have them all.
@@ -1957,7 +1990,7 @@ pub(crate) fn ended_in(after: u64, upto: u64) -> Option<Vec<u32>> {
     if upto <= after {
         return Some(Vec::new());
     }
-    let log = ENDED.lock().unwrap_or_else(|e| e.into_inner());
+    let log = ENDED.read().unwrap_or_else(|e| e.into_inner());
     let range = history_window(log.front()?.0, log.len(), after, upto)?;
     Some(log.range(range).rev().map(|e| e.1).collect())
 }
@@ -1966,7 +1999,7 @@ pub(crate) fn ended_in(after: u64, upto: u64) -> Option<Vec<u32>> {
 /// can outlive its view and already name an unrelated resource. Only the
 /// primary resource owns the copy shown by the descriptor.
 pub(crate) fn pool_view_keys(resource: usize) -> Vec<u64> {
-    VIEWS.lock().unwrap_or_else(|e| e.into_inner()).pool_view_keys(resource)
+    VIEWS.read().unwrap_or_else(|e| e.into_inner()).pool_view_keys(resource)
 }
 
 impl Views {
@@ -1987,17 +2020,20 @@ impl Views {
 /// The title released `resource`: the views naming it go stale.
 /// Run after `poolheap::gone`, which still needs the resource's view keys.
 pub(crate) fn forget(resource: usize) {
-    WAITING
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(&resource);
-    let mut views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    if HAS_WAITING.load(std::sync::atomic::Ordering::Acquire) {
+        let mut waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
+        waiting.remove(&resource);
+        if waiting.is_empty() {
+            HAS_WAITING.store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
+    let mut views = VIEWS.write().unwrap_or_else(|e| e.into_inner());
     let Some(entries) = views.by_resource.remove(&resource) else {
         return;
     };
     // Under the views' lock, after the generation is changed: a record read
     // after a count names no view this release ended at or before it.
-    let mut ended = ENDED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut ended = ENDED.write().unwrap_or_else(|e| e.into_inner());
     let mut staged = Vec::new();
     for i in entries {
         let (view, generation) = views.list[i as usize].clone();
@@ -2035,7 +2071,7 @@ pub(crate) fn forget(resource: usize) {
 fn view_at(i: u32, generation: u32) -> Option<View> {
     match generation >> KIND_SHIFT {
         0 => {
-            let views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+            let views = VIEWS.read().unwrap_or_else(|e| e.into_inner());
             let (view, current) = views.list.get(i as usize)?;
             (*current == generation).then(|| view.clone())
         }
@@ -3516,7 +3552,7 @@ mod placed_view_tests {
             }
             _ => unreachable!(),
         }
-        VIEWS.lock().unwrap().entry(view)
+        VIEWS.write().unwrap().entry(view)
     }
 
     #[test]
@@ -3596,7 +3632,7 @@ mod placed_view_tests {
                 crate::frame::wait(std::ptr::null(), 0, 0, std::ptr::null(), 2, std::ptr::null_mut());
             }
         }
-        VIEWS.lock().unwrap().shapes = SHAPES;
+        VIEWS.write().unwrap().shapes = SHAPES;
         assert_eq!(compare(placed_sample(false, false, BASE, 20), false), 0);
         assert_eq!(compare(placed_sample(true, true, 0x10000, 21), false), 0);
     }

@@ -77,7 +77,7 @@
       <text x="1014" y="116" font-weight="700" fill="#f6f3ff">detail rungs</text>
       <text x="694" y="154" font-size="12.5">One step per 20 s window after a 10 s settle; off keeps your choices.</text>
       <text x="694" y="174" font-size="12.5">More than 12% over: it can drop two render-scale steps at once.</text>
-      <text x="694" y="196" fill="#a9a4cf" font-size="12">3x/4x: DLSS-G on RTX 40/50 or XeSS 3.0.2. MVFG/FSR: 2x.</text>
+      <text x="694" y="196" fill="#a9a4cf" font-size="12">3x/4x: XeSS. Experimental off Arc. MVFG/FSR: 2x.</text>
     </g>
   </g>
   <rect x="1" y="1" width="1178" height="248" rx="24" fill="none" stroke="#3f3d6e" stroke-width="1.6"/>

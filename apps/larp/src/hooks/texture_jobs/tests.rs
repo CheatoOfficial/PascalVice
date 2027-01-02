@@ -714,3 +714,197 @@ fn waits_are_told_within_a_quarter() {
     assert_eq!(quantile(&counts, 0.9), Some(step_end(step(100))));
     assert_eq!(quantile(&counts, 0.95), Some(step_end(step(900))));
 }
+
+fn rounds_with_telemetry() -> (Rounds, &'static Telemetry) {
+    let telemetry: &'static Telemetry = Box::leak(Box::new(Telemetry::new()));
+    (Rounds { frame: F, telemetry, ..Rounds::NEW }, telemetry)
+}
+
+fn snap_sent(s: &Sent) -> (u32, u32, u32, u32, u32, u32, u64, bool, bool, bool) {
+    (s.jobs, s.full, s.ahead, s.share, s.waiting, s.wanting, s.loads, s.again, s.no_room, s.still)
+}
+
+fn snap_telemetry(t: &Telemetry) -> [u32; 14] {
+    [
+        t.waiting.load(Relaxed),
+        t.waiting_most.load(Relaxed),
+        t.oldest_ms.load(Relaxed),
+        t.left.load(Relaxed),
+        t.left_all.load(Relaxed),
+        t.left_rounds.load(Relaxed),
+        t.jobs.load(Relaxed),
+        t.ahead.load(Relaxed),
+        t.full.load(Relaxed),
+        t.taken.load(Relaxed),
+        t.planned.load(Relaxed),
+        t.again.load(Relaxed),
+        t.no_room.load(Relaxed),
+        t.stood.load(Relaxed),
+    ]
+}
+
+#[test]
+fn same_frame_saturated_rounds_skip_walks_with_identical_telemetry() {
+    let run = |clear_cache: bool| {
+        let (t, (mut r, tel)) = (title(), rounds_with_telemetry());
+        wish(3, 1200);
+        wish(1, 25);
+        wish(0, 5);
+        // Frame F+1: first round fills load + frame+2, leaving list 3 waiting.
+        let s0 = go(&mut r, &t, 1, PLENTY);
+        tel.record_sent(&s0);
+        let mut sents = vec![snap_sent(&s0)];
+        let mut walks = vec![take_walk_counts()];
+        let mut round_ids = vec![r.round];
+        for i in 0..5 {
+            if clear_cache {
+                r.saturated = None;
+            }
+            STAND.with_borrow_mut(|s| s.ms += 10);
+            if i == 3 {
+                // Simulate a 5s telemetry line resetting max gauges mid-frame.
+                tel.waiting_most.store(0, Relaxed);
+                tel.oldest_ms.store(0, Relaxed);
+                tel.planned.store(0, Relaxed);
+            }
+            let s = round(&mut r, &t, By::Ours, PLENTY);
+            tel.record_sent(&s);
+            sents.push(snap_sent(&s));
+            walks.push(take_walk_counts());
+            round_ids.push(r.round);
+        }
+        let after_spin = snap_telemetry(tel);
+        // Advance frame: waits.since must stay preserved across skipped rounds.
+        let s_next = go(&mut r, &t, 1, PLENTY);
+        tel.record_sent(&s_next);
+        let next_walks = take_walk_counts();
+        (sents, walks, round_ids, after_spin, snap_sent(&s_next), snap_telemetry(tel), next_walks)
+    };
+
+    let (
+        sents_cached,
+        walks_cached,
+        ids_cached,
+        tel_spin_cached,
+        next_cached,
+        tel_end_cached,
+        next_walks_cached,
+    ) = run(false);
+    let (
+        sents_uncached,
+        walks_uncached,
+        _,
+        tel_spin_uncached,
+        next_uncached,
+        tel_end_uncached,
+        next_walks_uncached,
+    ) = run(true);
+
+    assert_eq!(sents_cached, sents_uncached);
+    assert_eq!(tel_spin_cached, tel_spin_uncached);
+    assert_eq!(next_cached, next_uncached);
+    assert_eq!(tel_end_cached, tel_end_uncached);
+    // Initial round + first saturated spin round walk (1, 1); repeats skip (0, 0).
+    assert_eq!(walks_cached, [(1, 1), (1, 1), (0, 0), (0, 0), (0, 0), (0, 0)]);
+    assert_eq!(walks_uncached, [(1, 1); 6]);
+    assert_eq!(next_walks_cached, (1, 1));
+    assert_eq!(next_walks_uncached, (1, 1));
+    // `r.round` does not advance while `look()` is skipped.
+    assert_eq!(ids_cached[1..], [ids_cached[1]; 5]);
+}
+
+#[test]
+fn same_frame_saturation_cache_invalidates_on_all_state_changes() {
+    // 1. Frame advance, force != 0, non-By::Ours, and still >= STILL invalidate.
+    let (t, (mut r, tel)) = (title(), rounds_with_telemetry());
+    wish(3, 3000);
+    let s = go(&mut r, &t, 1, PLENTY);
+    tel.record_sent(&s);
+    take_walk_counts();
+    // First saturated spin populates cache; second skips.
+    assert_eq!((round(&mut r, &t, By::Ours, PLENTY).jobs, take_walk_counts()), (0, (1, 1)));
+    assert_eq!((round(&mut r, &t, By::Ours, PLENTY).jobs, take_walk_counts()), (0, (0, 0)));
+
+    // force != 0 invalidates (both low-byte and high-bit force).
+    let now = STAND.with_borrow(|s| s.ms);
+    // SAFETY: the stand-in has the locks, as the title's caller has them.
+    let s_force = unsafe { r.make(&t, 0x100, By::Ours, PLENTY, now) };
+    assert_eq!((s_force.jobs, take_walk_counts()), (0, (1, 1)));
+    assert!(r.saturated.is_none());
+    // Re-populate then skip.
+    assert_eq!((round(&mut r, &t, By::Ours, PLENTY).jobs, take_walk_counts()), (0, (1, 1)));
+    assert_eq!((round(&mut r, &t, By::Ours, PLENTY).jobs, take_walk_counts()), (0, (0, 0)));
+
+    // By::Titles invalidates.
+    assert_eq!((round(&mut r, &t, By::Titles, PLENTY).jobs, take_walk_counts()), (1, (1, 0)));
+    assert!(r.saturated.is_none());
+    assert_eq!((round(&mut r, &t, By::Ours, PLENTY).jobs, take_walk_counts()), (0, (1, 1)));
+    assert_eq!((round(&mut r, &t, By::Ours, PLENTY).jobs, take_walk_counts()), (0, (0, 0)));
+
+    // By::Waiting invalidates.
+    assert_eq!((round(&mut r, &t, By::Waiting, PLENTY).jobs, take_walk_counts()), (1, (1, 0)));
+    assert!(r.saturated.is_none());
+    assert_eq!((round(&mut r, &t, By::Ours, PLENTY).jobs, take_walk_counts()), (0, (1, 1)));
+    assert_eq!((round(&mut r, &t, By::Ours, PLENTY).jobs, take_walk_counts()), (0, (0, 0)));
+
+    // still == true invalidates.
+    STAND.with_borrow_mut(|s| s.ms += STILL);
+    let s_still = round(&mut r, &t, By::Ours, PLENTY);
+    assert_eq!((s_still.still, s_still.jobs, take_walk_counts()), (true, 1, (1, 0)));
+    assert!(r.saturated.is_none());
+
+    // Frame advance invalidates.
+    let s_adv = go(&mut r, &t, 1, PLENTY);
+    assert_eq!((s_adv.still, take_walk_counts()), (false, (1, 1)));
+    assert_eq!((round(&mut r, &t, By::Ours, PLENTY).jobs, take_walk_counts()), (0, (1, 1)));
+    assert_eq!((round(&mut r, &t, By::Ours, PLENTY).jobs, take_walk_counts()), (0, (0, 0)));
+
+    // 2. Job completion (`ran()` epoch and `pump()` modifying `jobs[0]`) invalidates.
+    // SAFETY: `TITLE` is uninitialized in tests, so `ran(0)` bumps `PUMP_EPOCH` only.
+    unsafe { ran(0) };
+    assert_eq!((round(&mut r, &t, By::Ours, PLENTY).jobs, take_walk_counts()), (0, (1, 1)));
+    assert_eq!((round(&mut r, &t, By::Ours, PLENTY).jobs, take_walk_counts()), (0, (0, 0)));
+    // Pump all pending jobs mid-frame without advancing `frame`: head changes and room opens.
+    assert!(pump(&t, true) > 0);
+    let s_opened = round(&mut r, &t, By::Ours, PLENTY);
+    assert_eq!((s_opened.jobs, take_walk_counts()), (1, (1, 1)));
+
+    // 3. Mid-frame wish changes invalidate (both empty->non-empty and non-empty append).
+    let (t, (mut r, _)) = (title(), rounds_with_telemetry());
+    wish(3, 512);
+    assert_eq!(go(&mut r, &t, 1, PLENTY).jobs, 1);
+    take_walk_counts();
+    // Saturated with no wishes left.
+    let s_empty = round(&mut r, &t, By::Ours, PLENTY);
+    assert_eq!((s_empty.waiting, s_empty.no_room, take_walk_counts()), (0, false, (1, 1)));
+    let s_empty_cached = round(&mut r, &t, By::Ours, PLENTY);
+    assert_eq!(
+        (s_empty_cached.waiting, s_empty_cached.no_room, take_walk_counts()),
+        (0, false, (0, 0))
+    );
+
+    // Adding to list 3 flips `no_room` from false -> true.
+    wish(3, 10);
+    let s_list3 = round(&mut r, &t, By::Ours, PLENTY);
+    assert_eq!((s_list3.waiting, s_list3.no_room, take_walk_counts()), (0, true, (1, 1)));
+    assert_eq!((round(&mut r, &t, By::Ours, PLENTY).no_room, take_walk_counts()), (true, (0, 0)));
+
+    // Adding to WANTING (list 1) updates `waiting` from 0 -> 12, then 12 -> 20.
+    wish(1, 12);
+    let s_w1 = round(&mut r, &t, By::Ours, PLENTY);
+    assert_eq!((s_w1.waiting, s_w1.no_room, take_walk_counts()), (12, true, (1, 1)));
+    let s_w1_cached = round(&mut r, &t, By::Ours, PLENTY);
+    assert_eq!(
+        (s_w1_cached.waiting, s_w1_cached.no_room, take_walk_counts()),
+        (12, true, (0, 0))
+    );
+
+    wish(1, 8);
+    let s_w2 = round(&mut r, &t, By::Ours, PLENTY);
+    assert_eq!((s_w2.waiting, s_w2.no_room, take_walk_counts()), (20, true, (1, 1)));
+    let s_w2_cached = round(&mut r, &t, By::Ours, PLENTY);
+    assert_eq!(
+        (s_w2_cached.waiting, s_w2_cached.no_room, take_walk_counts()),
+        (20, true, (0, 0))
+    );
+}

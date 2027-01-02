@@ -238,7 +238,7 @@
 //! store; levels detiled again that differ from what filled the found
 //! texture (`LARP_KEPT_CHECK`); no budget reported for the card.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, mpsc};
@@ -3710,7 +3710,9 @@ struct LoadedJob {
     landing: Arc<Landing>,
 }
 
-static PENDING_LOADED: Mutex<FastMap<usize, Arc<LoadedJob>>> = Mutex::new(FastMap::with_hasher(FastHash::new()));
+static PENDING_LOADED: std::sync::RwLock<FastMap<usize, Arc<LoadedJob>>> =
+    std::sync::RwLock::new(FastMap::with_hasher(FastHash::new()));
+static PENDING_LOADED_COUNT: AtomicUsize = AtomicUsize::new(0);
 static NEEDED: Mutex<Vec<Arc<LoadedJob>>> = Mutex::new(Vec::new());
 static NEEDED_ANY: AtomicBool = AtomicBool::new(false);
 const LAND_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
@@ -3724,7 +3726,10 @@ impl LoadedJob {
     fn register(handle: u64, detile: LoadedDetile) -> Arc<Self> {
         let hosted = detile.hosted.clone();
         let job = Arc::new(Self { handle, landing: detile.landing.clone(), cell: Mutex::new(Some(detile)) });
-        PENDING_LOADED.lock().unwrap_or_else(|e| e.into_inner()).insert(Arc::as_ptr(&hosted) as usize, job.clone());
+        let mut pending = PENDING_LOADED.write().unwrap_or_else(|e| e.into_inner());
+        pending.insert(Arc::as_ptr(&hosted) as usize, job.clone());
+        PENDING_LOADED_COUNT.store(pending.len(), Release);
+        drop(pending);
         hosted.set_unlanded(true);
         job
     }
@@ -3741,20 +3746,25 @@ impl LoadedJob {
 }
 
 fn remove_pending(hosted: &Arc<Hosted>, landing: &Arc<Landing>) -> Option<Arc<LoadedJob>> {
-    let mut pending = PENDING_LOADED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut pending = PENDING_LOADED.write().unwrap_or_else(|e| e.into_inner());
     let key = Arc::as_ptr(hosted) as usize;
     // A late worker must not clear a replacement job's flag or entry.
     if !Arc::ptr_eq(&pending.get(&key)?.landing, landing) {
         return None;
     }
     hosted.set_unlanded(false);
-    pending.remove(&key)
+    let removed = pending.remove(&key);
+    PENDING_LOADED_COUNT.store(pending.len(), Release);
+    removed
 }
 
 /// A view or object can now read this texture. Deduplicate repeated views
 /// until the next drain. Publication removes the entry only after queuing.
 pub(crate) fn needed(hosted: &Arc<Hosted>) {
-    let job = PENDING_LOADED.lock().unwrap_or_else(|e| e.into_inner()).get(&(Arc::as_ptr(hosted) as usize)).cloned();
+    if PENDING_LOADED_COUNT.load(Acquire) == 0 {
+        return;
+    }
+    let job = PENDING_LOADED.read().unwrap_or_else(|e| e.into_inner()).get(&(Arc::as_ptr(hosted) as usize)).cloned();
     let Some(job) = job else { return };
     let mut jobs = NEEDED.lock().unwrap_or_else(|e| e.into_inner());
     if !job.landing.needed.swap(true, Relaxed) {
@@ -4928,7 +4938,7 @@ mod loaded_tests {
 
     fn assert_removed(hosted: &Arc<Hosted>) {
         assert!(!hosted.unlanded());
-        assert!(!PENDING_LOADED.lock().unwrap().contains_key(&(Arc::as_ptr(hosted) as usize)));
+        assert!(!PENDING_LOADED.read().unwrap().contains_key(&(Arc::as_ptr(hosted) as usize)));
     }
 
     fn assert_uploaded(handle: u64, texture: &Arc<Hosted>) {

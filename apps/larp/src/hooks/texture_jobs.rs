@@ -48,7 +48,7 @@
 //! makes its job the title's way too ([`STILL`]).
 
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -253,6 +253,8 @@ impl Title {
     /// # Safety
     /// Under the lock of the jobs.
     unsafe fn planned(&self, now: u32) -> Plan {
+        #[cfg(test)]
+        note_planned_walk();
         let mut plan = Plan::new(now);
         let next = plan.at;
         // SAFETY: the title's list of the jobs that wait, each with the next
@@ -290,6 +292,15 @@ impl Title {
     unsafe fn has_wishes(&self) -> bool {
         // SAFETY: the first item of each of the title's lists, 0 for none.
         TITLES.iter().any(|&list| unsafe { get::<u16>(self.lists + 4 * list as usize) } != 0)
+    }
+
+    /// The four wish-list `(first, last)` headers as packed `u32`s.
+    ///
+    /// # Safety
+    /// Under the lock of the wishes.
+    unsafe fn list_heads(&self) -> [u32; 4] {
+        // SAFETY: four consecutive u32 list headers at `self.lists`.
+        [0, 1, 2, 3].map(|list| unsafe { get::<u32>(self.lists + 4 * list) })
     }
 
     /// The jobs under way: pending, reading or landed.
@@ -351,6 +362,20 @@ struct Wait {
     round: u32,
 }
 
+/// Cached same-frame saturation for consecutive `By::Ours` spin rounds.
+#[derive(Clone, Copy)]
+struct Saturated {
+    frame: u32,
+    lists_ptr: usize,
+    lists: [u32; 4],
+    jobs_head: usize,
+    pump_epoch: u64,
+    plan: Plan,
+    waiting: u32,
+    oldest_since: u32,
+    has_wishes: bool,
+}
+
 /// The rounds of the title's streaming thread, as far as the next needs them.
 struct Rounds {
     /// The title's frame of the last round, since when the rounds find its
@@ -360,21 +385,33 @@ struct Rounds {
     round: u32,
     /// By the item's place in the title's array.
     waits: Vec<Wait>,
+    saturated: Option<Saturated>,
+    telemetry: &'static Telemetry,
 }
 
 static ROUNDS: Mutex<Rounds> = Mutex::new(Rounds::NEW);
 
 impl Rounds {
-    const NEW: Self = Self { frame: 0, since: 0, round: 1, waits: Vec::new() };
+    const NEW: Self = Self {
+        frame: 0,
+        since: 0,
+        round: 1,
+        waits: Vec::new(),
+        saturated: None,
+        telemetry: &TELEMETRY,
+    };
 
-    /// Notes since when each wish for levels waits, and how many there are.
+    /// Notes since when each wish for levels waits, and returns
+    /// `(waiting, oldest_since)`.
     ///
     /// # Safety
     /// As [`Self::make`].
-    unsafe fn look(&mut self, t: &Title, now: u32) -> u32 {
+    unsafe fn look_with_oldest(&mut self, t: &Title, now: u32) -> (u32, u32) {
+        #[cfg(test)]
+        note_look_walk();
         self.round = self.round.wrapping_add(1).max(2);
         self.waits.resize(1 << 16, Wait::default());
-        let (mut n, mut oldest) = (0, 0);
+        let (mut n, mut oldest, mut oldest_since) = (0, 0, now);
         for list in WANTING {
             // SAFETY: as the caller says.
             for (place, _) in unsafe { t.items(list, u32::MAX) } {
@@ -384,14 +421,28 @@ impl Rounds {
                     wait.since = now;
                 }
                 wait.round = self.round;
-                oldest = oldest.max(now.wrapping_sub(wait.since));
+                let age = now.wrapping_sub(wait.since);
+                if age >= oldest {
+                    oldest = age;
+                    oldest_since = wait.since;
+                }
                 n += 1;
             }
         }
-        WAITING.fetch_add(n, Relaxed);
-        WAITING_MOST.fetch_max(n, Relaxed);
-        OLDEST_MS.fetch_max(oldest, Relaxed);
-        n
+        self.telemetry.waiting.fetch_add(n, Relaxed);
+        self.telemetry.waiting_most.fetch_max(n, Relaxed);
+        self.telemetry.oldest_ms.fetch_max(oldest, Relaxed);
+        (n, oldest_since)
+    }
+
+    /// Notes since when each wish for levels waits, and how many there are.
+    ///
+    /// # Safety
+    /// As [`Self::make`].
+    #[cfg(test)]
+    unsafe fn look(&mut self, t: &Title, now: u32) -> u32 {
+        // SAFETY: as the caller says.
+        unsafe { self.look_with_oldest(t, now) }.0
     }
 
     /// In place of the title's function that makes a round's job, at `now`
@@ -410,9 +461,40 @@ impl Rounds {
         }
         let again = by != By::Waiting && passed == 0;
         let still = by == By::Ours && now.wrapping_sub(self.since) >= STILL;
+        let sat_state = if again && by == By::Ours && force == 0 && !still {
+            let pump_epoch = PUMP_EPOCH.load(Ordering::Acquire);
+            // SAFETY: under the locks of the wishes and jobs, as the caller says.
+            let (lists, jobs_head) = unsafe { (t.list_heads(), get::<usize>(t.jobs[0])) };
+            if let Some(sat) = self.saturated
+                && sat.frame == frame
+                && sat.lists_ptr == t.lists
+                && sat.lists == lists
+                && sat.jobs_head == jobs_head
+                && sat.pump_epoch == pump_epoch
+                && !sat.plan.has_room(frame)
+            {
+                self.telemetry.waiting.fetch_add(sat.waiting, Relaxed);
+                self.telemetry.waiting_most.fetch_max(sat.waiting, Relaxed);
+                if sat.waiting > 0 {
+                    self.telemetry.oldest_ms.fetch_max(now.wrapping_sub(sat.oldest_since), Relaxed);
+                }
+                self.telemetry.planned.fetch_max(sat.plan.ahead(frame), Relaxed);
+                return Sent {
+                    waiting: sat.waiting,
+                    again: true,
+                    no_room: sat.has_wishes,
+                    still: false,
+                    ..Sent::default()
+                };
+            }
+            Some((lists, jobs_head, pump_epoch))
+        } else {
+            None
+        };
+        self.saturated = None;
         let passed = passed.clamp(1, MOST);
         // SAFETY: as the caller says.
-        let waiting = unsafe { self.look(t, now) };
+        let (waiting, oldest_since) = unsafe { self.look_with_oldest(t, now) };
         // SAFETY: as the caller says.
         let mut plan = (by == By::Ours && !still).then(|| unsafe { t.planned(frame) });
         let mut sent = Sent { waiting, again, still, ..Sent::default() };
@@ -422,7 +504,24 @@ impl Rounds {
             // have room for. The next round will sort the rest anew.
             if again && plan.is_some_and(|plan| !plan.has_room(frame)) {
                 // SAFETY: as the caller says.
-                sent.no_room = sent.jobs == 0 && unsafe { t.has_wishes() };
+                let has_wishes = unsafe { t.has_wishes() };
+                sent.no_room = sent.jobs == 0 && has_wishes;
+                if sent.jobs == 0
+                    && let Some((lists, jobs_head, pump_epoch)) = sat_state
+                    && let Some(plan) = plan
+                {
+                    self.saturated = Some(Saturated {
+                        frame,
+                        lists_ptr: t.lists,
+                        lists,
+                        jobs_head,
+                        pump_epoch,
+                        plan,
+                        waiting,
+                        oldest_since,
+                        has_wishes,
+                    });
+                }
                 break;
             }
             // (Nor do loads go further ahead than a round makes up for, while
@@ -463,7 +562,7 @@ impl Rounds {
             // SAFETY: as the caller says.
             unsafe { t.let_in() };
         }
-        PLANNED.fetch_max(plan.map_or(0, |plan| plan.ahead(frame)), Relaxed);
+        self.telemetry.planned.fetch_max(plan.map_or(0, |plan| plan.ahead(frame)), Relaxed);
         sent
     }
 
@@ -577,19 +676,87 @@ fn now_ms() -> u32 {
 /// their share, and those that went the title's way since no frame came.
 static TURNS: AtomicU32 = AtomicU32::new(0);
 static APART_US: AtomicU32 = AtomicU32::new(0);
-static WAITING: AtomicU32 = AtomicU32::new(0);
-static WAITING_MOST: AtomicU32 = AtomicU32::new(0);
-static OLDEST_MS: AtomicU32 = AtomicU32::new(0);
-static LEFT_ALL: AtomicU32 = AtomicU32::new(0);
-static LEFT_ROUNDS: AtomicU32 = AtomicU32::new(0);
-static JOBS: AtomicU32 = AtomicU32::new(0);
-static AHEAD: AtomicU32 = AtomicU32::new(0);
-static FULL: AtomicU32 = AtomicU32::new(0);
-static TAKEN: AtomicU32 = AtomicU32::new(0);
-static PLANNED: AtomicU32 = AtomicU32::new(0);
-static AGAIN: AtomicU32 = AtomicU32::new(0);
-static NO_ROOM: AtomicU32 = AtomicU32::new(0);
-static STOOD: AtomicU32 = AtomicU32::new(0);
+static PUMP_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(test)]
+thread_local! {
+    static WALK_COUNTS: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
+}
+
+#[cfg(test)]
+fn note_look_walk() {
+    WALK_COUNTS.with(|c| {
+        let (look, planned) = c.get();
+        c.set((look + 1, planned));
+    });
+}
+
+#[cfg(test)]
+fn note_planned_walk() {
+    WALK_COUNTS.with(|c| {
+        let (look, planned) = c.get();
+        c.set((look, planned + 1));
+    });
+}
+
+#[cfg(test)]
+fn take_walk_counts() -> (u32, u32) {
+    WALK_COUNTS.with(|c| c.replace((0, 0)))
+}
+
+struct Telemetry {
+    waiting: AtomicU32,
+    waiting_most: AtomicU32,
+    oldest_ms: AtomicU32,
+    left: AtomicU32,
+    left_all: AtomicU32,
+    left_rounds: AtomicU32,
+    jobs: AtomicU32,
+    ahead: AtomicU32,
+    full: AtomicU32,
+    taken: AtomicU32,
+    planned: AtomicU32,
+    again: AtomicU32,
+    no_room: AtomicU32,
+    stood: AtomicU32,
+}
+
+static TELEMETRY: Telemetry = Telemetry::new();
+
+impl Telemetry {
+    const fn new() -> Self {
+        Self {
+            waiting: AtomicU32::new(0),
+            waiting_most: AtomicU32::new(0),
+            oldest_ms: AtomicU32::new(0),
+            left: AtomicU32::new(0),
+            left_all: AtomicU32::new(0),
+            left_rounds: AtomicU32::new(0),
+            jobs: AtomicU32::new(0),
+            ahead: AtomicU32::new(0),
+            full: AtomicU32::new(0),
+            taken: AtomicU32::new(0),
+            planned: AtomicU32::new(0),
+            again: AtomicU32::new(0),
+            no_room: AtomicU32::new(0),
+            stood: AtomicU32::new(0),
+        }
+    }
+
+    fn record_sent(&self, sent: &Sent) {
+        self.again.fetch_add(sent.again.into(), Relaxed);
+        self.no_room.fetch_add(sent.no_room.into(), Relaxed);
+        self.stood.fetch_add(sent.still.into(), Relaxed);
+        let left = sent.waiting - sent.wanting.min(sent.waiting);
+        self.left.store(left, Relaxed);
+        self.left_all.fetch_add(left, Relaxed);
+        self.left_rounds.fetch_add(u32::from(left > 0), Relaxed);
+        self.jobs.fetch_add(sent.jobs, Relaxed);
+        self.ahead.fetch_add(sent.ahead, Relaxed);
+        self.full.fetch_add(sent.full, Relaxed);
+        self.taken.fetch_add(sent.wanting, Relaxed);
+    }
+}
 
 /// What the title's frames had to do for its jobs, whoever made them: the last
 /// frame that ran one, and its work ([`work`]); since the last line the most of
@@ -632,19 +799,17 @@ impl Ran {
 /// # Safety
 /// The title's job, which it has under way, under its lock.
 pub(crate) unsafe fn ran(job: usize) {
+    PUMP_EPOCH.fetch_add(1, Ordering::Release);
     if let Some(t) = TITLE.get() {
         // SAFETY: the title's count of its frames, and the caller's job.
         unsafe { RAN.job(get(t.frame), work(job)) }
     }
 }
 
-/// The wishes for levels the last round left waiting, for want of a job.
-static LEFT: AtomicU32 = AtomicU32::new(0);
-
 /// Whether the wishes for levels back up behind the jobs: more than a job's
 /// worth of them were left after the last round.
 pub(super) fn backed_up() -> bool {
-    LEFT.load(Relaxed) >= SHARE
+    TELEMETRY.left.load(Relaxed) >= SHARE
 }
 
 /// By a texture's slot: since when the wish waits that its last job loads for,
@@ -781,18 +946,9 @@ extern "system" fn making(force: u32) {
     let mut rounds = ROUNDS.lock().unwrap_or_else(PoisonError::into_inner);
     // SAFETY: the title's call, on the thread and with the locks it has there.
     let sent = unsafe { rounds.make(title, force, by, card, now_ms()) };
+    let telemetry = rounds.telemetry;
     drop(rounds);
-    AGAIN.fetch_add(sent.again.into(), Relaxed);
-    NO_ROOM.fetch_add(sent.no_room.into(), Relaxed);
-    STOOD.fetch_add(sent.still.into(), Relaxed);
-    let left = sent.waiting - sent.wanting.min(sent.waiting);
-    LEFT.store(left, Relaxed);
-    LEFT_ALL.fetch_add(left, Relaxed);
-    LEFT_ROUNDS.fetch_add(u32::from(left > 0), Relaxed);
-    JOBS.fetch_add(sent.jobs, Relaxed);
-    AHEAD.fetch_add(sent.ahead, Relaxed);
-    FULL.fetch_add(sent.full, Relaxed);
-    TAKEN.fetch_add(sent.wanting, Relaxed);
+    telemetry.record_sent(&sent);
 }
 
 /// The camera's way since the last line.
@@ -841,7 +997,7 @@ fn line(seconds: f32, metres: f32, driving_percent: u32) {
     let take = |n: &AtomicU32| n.swap(0, Relaxed);
     let turns = take(&TURNS);
     let waited: Vec<u32> = WAITED.iter().map(take).collect();
-    let [waiting, left] = [&WAITING, &LEFT_ALL].map(|n| take(n) as f32 / turns.max(1) as f32);
+    let [waiting, left] = [&TELEMETRY.waiting, &TELEMETRY.left_all].map(|n| take(n) as f32 / turns.max(1) as f32);
     let (cut, spared) = super::stream_speed::take_cut();
     // Those whose job is under way. A wish that was taken back meanwhile, or
     // whose texture went, never comes: no job takes this long.
@@ -873,29 +1029,29 @@ fn line(seconds: f32, metres: f32, driving_percent: u32) {
         waited_ms_90 = quantile(&waited, 0.9),
         waited_ms_most = take(&WAITED_MOST),
         below_wish_waiting = format_args!("{waiting:.0}"),
-        below_wish_waiting_most = take(&WAITING_MOST),
+        below_wish_waiting_most = take(&TELEMETRY.waiting_most),
         below_wish_loading = loading,
-        longest_in_line_ms = take(&OLDEST_MS),
+        longest_in_line_ms = take(&TELEMETRY.oldest_ms),
         put_off = format_args!("{left:.0}"),
-        put_off_rounds = take(&LEFT_ROUNDS),
+        put_off_rounds = take(&TELEMETRY.left_rounds),
         cut_by_speed_rule = cut,
         spared_by_speed_rule = spared,
         rounds_a_second = format_args!("{:.1}", turns as f32 / seconds),
         rounds_apart_ms_most = take(&APART_US) / 1000,
         rounds_ahead = take(&WENT_FIRST[0]),
         woken_ahead = take(&WENT_FIRST[1]),
-        jobs = take(&JOBS),
-        jobs_of_loads = take(&AHEAD),
-        jobs_full = take(&FULL),
-        jobs_planned_ahead_most = take(&PLANNED),
+        jobs = take(&TELEMETRY.jobs),
+        jobs_of_loads = take(&TELEMETRY.ahead),
+        jobs_full = take(&TELEMETRY.full),
+        jobs_planned_ahead_most = take(&TELEMETRY.planned),
         // (In shares, the title's largest job being one; how many frames ran
         // more than that, of those that ran a job; and the rounds that were not
         // the first of their frame, all and those that found no room.)
         frame_shares_most = format_args!("{:.1}", take(&RAN.most) as f32 / SHARE as f32),
         frames_over_share = format_args!("{}/{}", take(&RAN.over), take(&RAN.frames)),
-        rounds_again = format_args!("{}/{}", take(&AGAIN), take(&NO_ROOM)),
-        rounds_stood = take(&STOOD),
-        taken = take(&TAKEN),
+        rounds_again = format_args!("{}/{}", take(&TELEMETRY.again), take(&TELEMETRY.no_room)),
+        rounds_stood = take(&TELEMETRY.stood),
+        taken = take(&TELEMETRY.taken),
         priority = PRIORITY[0].load(Relaxed) as i32,
         priority_own = PRIORITY[1].load(Relaxed) as i32,
         card_room_mb = larp_hle::cardmem::card_room() >> 20,

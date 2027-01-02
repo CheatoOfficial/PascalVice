@@ -119,6 +119,12 @@ static ORIGINALS: [AtomicUsize; 9] = [const { AtomicUsize::new(0) }; 9];
 static MODE: AtomicU8 = AtomicU8::new(Mode::Off as u8);
 /// Open movies seen so far, and whether each is skipped.
 static MOVIES: Mutex<Option<HashMap<usize, bool>>> = Mutex::new(None);
+/// 4-slot associative `(movie_ptr | skip)` cache bypassing `MOVIES` after
+/// first encounter; valid `Movie` pointers are 4-byte aligned, so bit 0 is
+/// free for `skip` and `0` marks an empty slot. All writers hold `MOVIES`.
+const CACHE_SLOTS: usize = 4;
+static CACHE: [AtomicUsize; CACHE_SLOTS] = [const { AtomicUsize::new(0) }; CACHE_SLOTS];
+static CACHE_NEXT: AtomicUsize = AtomicUsize::new(0);
 
 /// The address an import of `dll!name` found at `address` is bound to:
 /// a wrapper when movies are skipped and it is a wrapped Bink export.
@@ -171,37 +177,91 @@ fn movies() -> std::sync::MutexGuard<'static, Option<HashMap<usize, bool>>> {
     MOVIES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn cache_lookup(addr: usize) -> Option<bool> {
+    if addr & 1 != 0 {
+        return None;
+    }
+    for slot in &CACHE {
+        let entry = slot.load(Ordering::Acquire);
+        if entry != 0 && (entry & !1) == addr {
+            return Some((entry & 1) != 0);
+        }
+    }
+    None
+}
+
+fn cache_insert(addr: usize, skip: bool) {
+    if addr == 0 || addr & 1 != 0 {
+        return;
+    }
+    let packed = addr | usize::from(skip);
+    for slot in &CACHE {
+        let cur = slot.load(Ordering::Relaxed);
+        if cur != 0 && (cur & !1) == addr {
+            slot.store(packed, Ordering::Release);
+            return;
+        }
+    }
+    for slot in &CACHE {
+        if slot.load(Ordering::Relaxed) == 0 {
+            slot.store(packed, Ordering::Release);
+            return;
+        }
+    }
+    let idx = CACHE_NEXT.fetch_add(1, Ordering::Relaxed) % CACHE_SLOTS;
+    CACHE[idx].store(packed, Ordering::Release);
+}
+
+fn cache_invalidate(addr: usize) {
+    if addr == 0 || addr & 1 != 0 {
+        return;
+    }
+    for slot in &CACHE {
+        let cur = slot.load(Ordering::Relaxed);
+        if cur != 0 && (cur & !1) == addr {
+            slot.store(0, Ordering::Release);
+        }
+    }
+}
+
 /// Whether `movie` is skipped, deciding it the first time; a skipped movie
 /// is (kept) on its last frame.
 fn skipped(movie: *mut Movie) -> bool {
     if movie.is_null() {
         return false;
     }
-    let mut movies = movies();
-    let movies = movies.get_or_insert_with(HashMap::new);
-    let skip = *movies.entry(movie as usize).or_insert_with(|| {
-        // SAFETY: the title passes the handle the DLL opened; it points at
-        // the movie structure, which starts with `Movie`.
-        let m = unsafe { &*movie };
-        let looping = m.open_flags & WILL_LOOP != 0;
-        let mode = MODE.load(Ordering::Relaxed);
-        let wanted = if mode == Mode::Intro as u8 {
-            let first = !FIRST_SEEN.swap(true, Ordering::Relaxed);
-            first && (m.width, m.height, m.frames) == INTRO
-        } else {
-            !looping || mode == Mode::All as u8
-        };
-        let skip = m.frames > 0 && wanted;
-        tracing::info!(
-            width = m.width,
-            height = m.height,
-            frames = m.frames,
-            looping,
-            skip,
-            "Bink movie"
-        );
+    let addr = movie as usize;
+    let skip = if let Some(skip) = cache_lookup(addr) {
         skip
-    });
+    } else {
+        let mut movies = movies();
+        let movies = movies.get_or_insert_with(HashMap::new);
+        let skip = *movies.entry(addr).or_insert_with(|| {
+            // SAFETY: the title passes the handle the DLL opened; it points at
+            // the movie structure, which starts with `Movie`.
+            let m = unsafe { &*movie };
+            let looping = m.open_flags & WILL_LOOP != 0;
+            let mode = MODE.load(Ordering::Relaxed);
+            let wanted = if mode == Mode::Intro as u8 {
+                let first = !FIRST_SEEN.swap(true, Ordering::Relaxed);
+                first && (m.width, m.height, m.frames) == INTRO
+            } else {
+                !looping || mode == Mode::All as u8
+            };
+            let skip = m.frames > 0 && wanted;
+            tracing::info!(
+                width = m.width,
+                height = m.height,
+                frames = m.frames,
+                looping,
+                skip,
+                "Bink movie"
+            );
+            skip
+        });
+        cache_insert(addr, skip);
+        skip
+    };
     if skip {
         // SAFETY: as above; the title reads these fields, the DLL does not
         // run for this movie any more (except to close it).
@@ -215,8 +275,13 @@ fn skipped(movie: *mut Movie) -> bool {
 }
 
 extern "system" fn close(movie: *mut Movie, a: usize, b: usize, c: usize) -> usize {
-    if let Some(movies) = movies().as_mut() {
-        movies.remove(&(movie as usize));
+    let addr = movie as usize;
+    if addr != 0 {
+        let mut guard = movies();
+        if let Some(movies) = guard.as_mut() {
+            movies.remove(&addr);
+        }
+        cache_invalidate(addr);
     }
     forward(CLOSE, movie, a, b, c)
 }
@@ -286,8 +351,22 @@ mod tests {
         assert_eq!(mode("yes"), Mode::Off);
     }
 
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
     static CALLS: AtomicUsize = AtomicUsize::new(0);
     static CLOSED: AtomicUsize = AtomicUsize::new(0);
+
+    fn reset_test_state() {
+        if let Some(m) = movies().as_mut() {
+            m.clear();
+        }
+        for slot in &CACHE {
+            slot.store(0, Ordering::Relaxed);
+        }
+        CACHE_NEXT.store(0, Ordering::Relaxed);
+        FIRST_SEEN.store(false, Ordering::Relaxed);
+        CALLS.store(0, Ordering::Relaxed);
+        CLOSED.store(0, Ordering::Relaxed);
+    }
 
     extern "system" fn dll_wait(_: *mut Movie, _: usize, _: usize, _: usize) -> usize {
         CALLS.fetch_add(1, Ordering::Relaxed);
@@ -318,9 +397,11 @@ mod tests {
         })
     }
 
-    // The wrappers' state is global, so all of it in one test.
+    // The wrappers' state is global, so serialize tests touching it.
     #[test]
     fn skips_movies_and_passes_the_rest_through() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_test_state();
         let bind = |mode, dll: &str, name: &str, f: Export| -> Export {
             let address = wrap_with(mode, dll, name, f as usize);
             // SAFETY: either `f` or a wrapper of the same type.
@@ -409,5 +490,106 @@ mod tests {
         assert_eq!(wait(late_ptr, 0, 0, 0), 7);
         close(logo_ptr, 0, 0, 0);
         close(late_ptr, 0, 0, 0);
+    }
+
+    #[test]
+    fn fast_cache_bypasses_movies_mutex_after_first_encounter() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_test_state();
+        let bind = |mode, name: &str, f: Export| -> Export {
+            let address = wrap_with(mode, "Bink2Host.dll", name, f as usize);
+            // SAFETY: either `f` or a wrapper of the same type.
+            unsafe { std::mem::transmute::<usize, Export>(address) }
+        };
+        let wait = bind(Mode::NotLooping, "BinkWait", dll_wait);
+        let next = bind(Mode::NotLooping, "BinkNextFrame", dll_next);
+        let close = bind(Mode::NotLooping, "BinkClose", dll_close);
+
+        let mut skipped_movie = movie(300, 0);
+        let skipped_ptr: *mut Movie = &mut *skipped_movie;
+        let mut playing_movie = movie(120, WILL_LOOP);
+        let playing_ptr: *mut Movie = &mut *playing_movie;
+
+        // First encounter populates MOVIES and the 4-slot atomic cache.
+        assert_eq!(wait(skipped_ptr, 0, 0, 0), 0);
+        assert_eq!(wait(playing_ptr, 0, 0, 0), 7);
+        assert_eq!(cache_lookup(skipped_ptr as usize), Some(true));
+        assert_eq!(cache_lookup(playing_ptr as usize), Some(false));
+        assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+
+        // Holding MOVIES proves subsequent frame calls bypass the mutex.
+        skipped_movie.frame_num = 1;
+        skipped_movie.last_frame_num = 0;
+        {
+            let _held = movies();
+            assert_eq!(wait(skipped_ptr, 0, 0, 0), 0);
+            assert_eq!(
+                (skipped_movie.frame_num, skipped_movie.last_frame_num),
+                (300, 300)
+            );
+            assert_eq!(next(playing_ptr, 0, 0, 0), 0);
+            assert_eq!(playing_movie.frame_num, 2);
+            assert_eq!(CALLS.load(Ordering::Relaxed), 2);
+        }
+
+        // Closing invalidates the cache so reusing the same address re-evaluates.
+        close(skipped_ptr, 0, 0, 0);
+        close(playing_ptr, 0, 0, 0);
+        assert_eq!(cache_lookup(skipped_ptr as usize), None);
+        assert_eq!(cache_lookup(playing_ptr as usize), None);
+
+        skipped_movie.open_flags = WILL_LOOP;
+        skipped_movie.frame_num = 1;
+        assert_eq!(wait(skipped_ptr, 0, 0, 0), 7);
+        assert_eq!(cache_lookup(skipped_ptr as usize), Some(false));
+        assert_eq!(CALLS.load(Ordering::Relaxed), 3);
+
+        close(skipped_ptr, 0, 0, 0);
+    }
+
+    #[test]
+    fn fast_cache_eviction_preserves_first_seen_intro_decision() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_test_state();
+        let bind = |mode, name: &str, f: Export| -> Export {
+            let address = wrap_with(mode, "Bink2Host.dll", name, f as usize);
+            // SAFETY: either `f` or a wrapper of the same type.
+            unsafe { std::mem::transmute::<usize, Export>(address) }
+        };
+        let wait = bind(Mode::Intro, "BinkWait", dll_wait);
+        let close = bind(Mode::Intro, "BinkClose", dll_close);
+
+        let mut m0 = movie(450, 0);
+        (m0.width, m0.height) = (3840, 2160);
+        let m0_ptr: *mut Movie = &mut *m0;
+        let mut others = [
+            movie(450, 0),
+            movie(450, 0),
+            movie(450, 0),
+            movie(450, 0),
+        ];
+
+        assert_eq!(wait(m0_ptr, 0, 0, 0), 0);
+        assert_eq!(cache_lookup(m0_ptr as usize), Some(true));
+
+        // Four distinct movies evict m0 from the 4-slot cache.
+        for other in &mut others {
+            let ptr: *mut Movie = &mut **other;
+            assert_eq!(wait(ptr, 0, 0, 0), 7);
+        }
+        assert_eq!(cache_lookup(m0_ptr as usize), None);
+
+        // Re-encountering m0 misses the cache, consults MOVIES without
+        // re-checking FIRST_SEEN, still skips it, and re-caches it.
+        assert_eq!(wait(m0_ptr, 0, 0, 0), 0);
+        assert_eq!(cache_lookup(m0_ptr as usize), Some(true));
+        assert_eq!(CALLS.load(Ordering::Relaxed), 4);
+
+        close(m0_ptr, 0, 0, 0);
+        for other in &mut others {
+            close(&mut **other, 0, 0, 0);
+        }
+        assert!(movies().as_ref().unwrap().is_empty());
+        assert!(CACHE.iter().all(|s| s.load(Ordering::Relaxed) == 0));
     }
 }

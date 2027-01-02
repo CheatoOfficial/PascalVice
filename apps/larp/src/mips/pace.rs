@@ -108,13 +108,16 @@ impl Pace {
             if !comes(first) || self.spent + textures(first) * self.each <= BUDGET {
                 return;
             }
-            let mut jobs = Vec::with_capacity(JOBS);
+            let mut jobs = [(0usize, 0u64); JOBS];
+            let mut len = 0;
             let mut next = first;
-            while comes(next) && jobs.len() < JOBS {
-                jobs.push((next, textures(next)));
+            while comes(next) && len < JOBS {
+                jobs[len] = (next, textures(next));
+                len += 1;
                 next = get::<usize>(next);
             }
-            if self.waits(&jobs) {
+            let jobs = &jobs[..len];
+            if self.waits(jobs) {
                 put::<u32>(first + DUE, frame.wrapping_add(1));
                 updates::held(jobs.len(), jobs.iter().map(|(_, textures)| textures).sum());
             }

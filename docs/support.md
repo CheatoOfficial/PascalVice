@@ -23,7 +23,9 @@ Extract the full archive to a writable folder. Start `PascalVODKA.exe`, select y
 
 The published **0.9.22** build must be updated manually. In builds with the new launcher, **PascalVice.exe** checks GitHub for a newer stable release at startup. Use **Check for updates** to check again. Nothing downloads or installs without your confirmation. To turn off the startup check, create an empty `PascalVice.update-off` file next to the launcher; the button still works.
 
-After approval, the launcher downloads the official versioned ZIP and verifies its size and SHA-256 against GitHub's release metadata. It installs in a new sibling folder, copies the launcher configuration and default `data` folder, and opens the new launcher. Keep using that new copy; old shortcuts still open the old launcher. The old folder remains available as a rollback. Default saves in the two folders are independent after the update, and prepared shaders are copied if the drive keeps at least 10 GB free. The new version checks them and prepares only what changed; otherwise it prepares all of them again. Absolute custom save/cache paths stay as configured; relative custom paths or linked default saves require a manual move. The old folder still holds several GB of shaders. You can delete it once the new version starts and shows your saves, unless a custom save or cache path in `PascalVice.ini` points into it.
+After approval, the launcher downloads the official versioned ZIP and verifies its size and SHA-256 against GitHub's release metadata. It installs in a new sibling folder, copies the launcher configuration and default `data` folder, and opens the new launcher. Keep using that new copy; old shortcuts still open the old launcher. The old folder remains available as a rollback. Default saves in the two folders are independent after the update. Absolute custom save/cache paths stay as configured; relative custom paths or linked default saves require a manual move. The old folder still holds several GB of shaders. You can delete it once the new version starts and shows your saves, unless a custom save or cache path in `PascalVice.ini` points into it.
+
+During an automatic update the launcher drive needs room for the downloaded ZIP, the extracted release, and the copied settings and saves at the same time. The ZIP is temporary. After extraction, the updater copies eligible shader and pipeline caches only if the drive would still have at least 10 GiB free. The new version checks any copied cache and prepares what it still needs. If the copy was skipped, allow room for a fresh cache.
 
 For a manual upgrade from PascalVODKA, download and extract the new release into a new folder, copy your backed-up `data` and `PascalVODKA.ini` beside `PascalVice.exe`, then launch it. It reads `PascalVODKA.ini` (or the older `vice.ini`) when `PascalVice.ini` is absent. Check custom paths before playing if you used them.
 
@@ -36,14 +38,39 @@ For a manual upgrade from PascalVODKA, download and extract the new release into
 | Symptom | What to check or report |
 | --- | --- |
 | Does not launch or stays on shader preparation | Report whether it is a fresh or warmed cache, how long it ran, the last progress message, and relevant lines from `logs\last.log`. If using a CPU without AVX2, see the [legacy CPU guide](legacy-avx1-cpu.md) and check `logs\translate.log`. |
-| Freeze or exit with `0x887A0006` | Record exact time in the world, scene, driver, and whether **Hang workaround** was on. It is off by default, can cost about 16% FPS in the recorded 1080 Ti test, and is not a fix. If you can safely retry, add `LARP_D3D12_DRED = 1` to `PascalVice.ini` (`PascalVODKA.ini` in 0.9.22) and keep a redacted excerpt around the error. |
+| Freeze or exit with `0x887A0006` | Record exact time in the world, scene, driver, and whether **Hang workaround** was on. It is off by default, can cost about 16% FPS in the recorded 1080 Ti test, and is not a fix. If you can safely retry, add `LARP_D3D12_DRED = 1` to `PascalVice.ini` (`PascalVODKA.ini` in 0.9.22) and keep a redacted excerpt around the error. For indirect-draw stops, see [Indirect-draw hang capture](#indirect-draw-hang-capture-0927-and-later). |
 | White specks or blue haze indoors | Report location, time of day, lighting preset, and matched captures if possible. No verified fix is available in 0.9.22. |
 | Lower FPS or changed image quality | Include output and render resolution, upscaler and mode, frame generation, and target FPS. Disable the frame-rate target for a fixed-settings comparison. Read the [benchmark protocol](benchmarking.md). |
+| Late textures, missing roads or freezes while driving | Storage streaming is the first thing to check. A hard drive can cause this even on a fast GPU; lower **Textures**, resolution and **Traffic and people** on 4 GB cards, and see [HDD storage and late textures](#hdd-storage-and-late-textures). |
 | Unsupported GPU | A GTX 1080 Ti result does not generalise to every GPU. The RX 580 and other GPUs without enhanced barriers are not supported by 0.9.22. |
+
+### Indirect-draw hang capture (0.9.27 and later)
+
+For stops near `ExecuteIndirect` or BatchCull, add `LARP_LOG_INDIRECT_BARRIERS = 1` to `PascalVice.ini` before launch. Check `logs\last.log` for `indirect barrier audit: on` to confirm it took effect. If the hang recurs, keep a redacted excerpt with the `indirect barrier audit:` warnings, the nearby device error, and any DRED breadcrumbs. If the audit was on but printed no warnings, say so.
+
+The audit tracks ordering per command list. A warning means a compute dispatch occurred after the last barrier that orders indirect arguments on that list. It does not prove the dispatch wrote that particular buffer or caused the hang. This switch logs diagnostics; it does not change barrier behavior.
+
+### HDD storage and late textures
+
+The game streams much of its world from `data\ttdb`, `levels.rpf` and `packs.rpf` in the game folder (the folder containing `game_scarlett_master.exe`). On a hard drive, texture pop-in, missing roads and short freezes while driving can happen even on a fast GPU. On a 4 GB card also lower **Textures**, resolution and **Traffic and people** before blaming the disk.
+
+On a PC with 12 or fewer logical CPUs the layer normally starts two primary DirectStorage workers plus up to two burst helpers. If driving stutters and `logs\last.log` shows `dstorage: how long the reads waited` lines with high `wait_p95_ms`, you can try adding `LARP_DSTORAGE_WORKERS = 4` (or `6`) to `PascalVice.ini` beside the launcher. More workers also compete with the game's CPU threads, so compare the counts; this is a tuning trial, not a proven fix. The log's `hitch: frame interval exceeded` lines (70 ms default threshold) show where a long frame went.
+
+A community workaround keeps the game on the HDD and moves those items to an SSD, with Windows symbolic links pointing from the HDD to the copies. A GTX 1060 6 GB / Ryzen 5 3600 player reported much faster texture loading in PascalVice 0.9.23 this way; it has not been measured here. Leave the game folder itself on the HDD, close the launcher first, and back up before changing anything; keep the launcher, its `cache` and `data` folders on the SSD if possible.
+
+1. Copy `data\ttdb` (its 11 folders total about 57 GB), `levels.rpf` (about 71 GB) and `packs.rpf` (about 4.5 GB) from the game folder to an SSD folder, keeping their names (for example `D:\GameSSD\ttdb`, `D:\GameSSD\levels.rpf`, `D:\GameSSD\packs.rpf`). All three need about 132 GB free; `levels.rpf` is the largest part and some users still had texture pop-in without it.
+2. Rename the originals in the game folder as backups (`ttdb.bak`, `levels.rpf.bak`, `packs.rpf.bak`) and check the copies match.
+3. In an elevated Command Prompt, create the links (adjust the paths to your drives):
+   ```bat
+   mklink /D "F:\Game\game\data\ttdb" "D:\GameSSD\ttdb"
+   mklink "F:\Game\game\levels.rpf" "D:\GameSSD\levels.rpf"
+   mklink "F:\Game\game\packs.rpf" "D:\GameSSD\packs.rpf"
+   ```
+4. Start the launcher and point it at the same game folder; if automatic discovery misses it, use **Browse…**. Delete the `.bak` copies once it works. To undo, delete the links and rename the backups back.
 
 ## Upscaler and frame generation runtimes
 
-The package carries AMD's FidelityFX SDK 2.4.0 runtime (upscaler 4.1.2, frame generation 4.0.2), Intel's XeSS SDK 3.0.2 and NVIDIA Streamline 2.14.16 support (the NVIDIA DLLs are not redistributed). AMD's loader picks the newest FSR upscaler the card offers: FSR 4.x on supported AMD cards (the SDK 2.4.0 notes list RDNA 2 / RX 6000 and newer; RX 6000 has not been verified with PascalVice yet), otherwise FSR 3.1 on GTX 10, RX 580, RDNA 1 and other cards. FSR frame generation runs at 2x only (one generated frame per real frame). XeSS frame generation runs at 2x to 4x on NVIDIA and AMD cards with the bundled `libxess_fg.dll` 1.3.1.78: the 2x cap Intel sets off Arc is lifted in memory and the extra frames are paced (`LARP_XESS_MFG_UNLOCK=0` and `LARP_XESS_FG_PACING=0` turn those off); other DLL builds keep Intel's cap. The engine logs name the versions the runtimes offer.
+The package carries AMD's FidelityFX SDK 2.4.0 runtime (upscaler 4.1.2, frame generation 4.0.2), Intel's XeSS SDK 3.0.2 and NVIDIA Streamline 2.14.16 support (the NVIDIA DLLs are not redistributed). AMD's loader picks the newest FSR upscaler the card offers: FSR 4.x on supported AMD cards (the SDK 2.4.0 notes list RDNA 2 / RX 6000 and newer; RX 6000 has not been verified with PascalVice yet), otherwise FSR 3.1 on GTX 10, RX 580, RDNA 1 and other cards. FSR frame generation runs at 2x only (one generated frame per real frame). This draft adds experimental XeSS frame generation at 3x and 4x on NVIDIA and AMD cards with the bundled `libxess_fg.dll` 1.3.1.78. Select XeSS as the frame generator and 3x or 4x before launch. The draft uses the bundled runtime to enable and pace the extra frames. Other DLL builds keep the SDK cap. The engine logs name the versions the runtimes offer.
 
 ## Known problems and what we know so far
 
@@ -59,11 +86,27 @@ Measured on a GTX 1080 Ti unless noted. Other cards can behave differently.
 
 **Long stops on the first start.** Some of the game's graphics pipelines are built the first time they are drawn, and the game waits for them. This can stop the picture for several seconds in a new install. It is much rarer once an install has drawn a place before.
 
-**Freezes with a frame-rate target.** Each time the target lowers the render scale, the picture can stand still for 1.1 to 1.4 seconds. Turn **Frame-rate target** off if this bothers you.
+**Freezes with a frame-rate target.** Each time the target lowers the render scale, the picture can stand still for 1.1 to 1.4 seconds. Turn **Frame-rate target** off if this bothers you. With the same target configuration and frame generator, later starts restore the settled rungs from `data\target-state.txt` instead of stepping again; the first run with a new configuration can still step.
+
+**Keep a minimum upscaler mode with a frame-rate target.** If the target trades too much detail for too little speed, choose Quality or Quality+ as your starting mode. Add this setting to `PascalVice.ini` beside the launcher before starting.
+
+```ini
+LARP_TARGET_LADDER = upscaler_mode=balanced;upscaler_mode=performance
+```
+
+The target can step down to Performance. This list replaces the default render-scale and detail steps, so it skips Ultra performance and later changes such as lowering LOD. To stop at Balanced, use only `upscaler_mode=balanced`. The target may settle below the requested frame rate. Each render-scale change can still pause the picture.
+
+Remove the line to return to the default steps. Changing the list prevents the old settled settings from being restored on the next launch. For a fixed-quality comparison, turn **Frame-rate target** off.
 
 **Bright specks indoors by day.** These are floating dust lit too strongly. A limit on that light removed them in one motel room and is being tested; it is not in 0.9.22.
 
 **Dim phone screen in dark rooms by day.** We can reproduce it. There is no fix yet.
+
+**Indoor light, metallic reflections and deep shadows (`ambient-live.txt`).** `engine\ambient-live.txt` is read again while the game runs, so edits apply within about half a second. The shipped file uses `ambient=6`, `gloss=1`, `gloss_day=0.12`, `specular=0`, `preset_night=0,0.01`; it includes the issue #106 metallic-reflection fix (`gloss=1`, `gloss_day=0.12` and `preset_night=0,0.01`, previously `1.5`, `0` and `1,0.01`):
+
+- For metallic paint and wheel rims in shadow or daylight, `gloss=1` and `gloss_day=0.12` give a tighter reflection cap in dark light and let sky reflections open up in daylight. Builds before this change shipped `gloss=1.5` and `gloss_day=0`; edit the file to try the new values there.
+- Under F10 **Night / contrast**, `preset_night=0,0.01` turns the ambient fill off so unlit rooms go black (deep shadows) and the metallic fix also holds at sunset and night. Set `preset_night=1,0.01` if you prefer ambient fill in unlit rooms there. In the default follow-file or Day/indoor modes the top-level `ambient=` still applies at night; lower it for deeper shadows/metallic contrast there.
+- `specular=0` is already the shipped default. Keep a copy of the original file to return to the default look.
 
 ## Before you post a report
 

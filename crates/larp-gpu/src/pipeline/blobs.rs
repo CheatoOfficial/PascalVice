@@ -44,7 +44,7 @@
 //!   writer (at most every 20 s, from the sweep), and at the end.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{
     AtomicU64, AtomicUsize,
@@ -380,11 +380,11 @@ fn parse_hex<const N: usize>(hex: &str) -> Option<[u8; N]> {
 
 /// The 256 pipeline key prefixes. The scan records candidate files from
 /// directory metadata; a normal load verifies the header and payload hash.
-struct DiskIndex([RwLock<HashSet<[u8; 16]>>; 256]);
+struct DiskIndex([RwLock<crate::host::FastSet<[u8; 16]>>; 256]);
 
 impl DiskIndex {
     fn scan(dir: &Path) -> Self {
-        let index = Self(std::array::from_fn(|_| RwLock::new(HashSet::new())));
+        let index = Self(std::array::from_fn(|_| RwLock::new(crate::host::FastSet::default())));
         let Ok(entries) = std::fs::read_dir(dir) else {
             return index;
         };
@@ -528,7 +528,9 @@ fn pass_over_if_on_disk(kind: &str, name: &str) -> bool {
 /// Whether the entry named `name` is queued for the writer or on disk at
 /// its full header's length (a damaged one is found when it is read).
 pub(crate) fn on_disk(name: &str) -> bool {
-    if QUEUED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|q| q.contains_key(name)) {
+    if QUEUED_COUNT.load(Acquire) != 0
+        && QUEUED.read().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|q| q.contains_key(name))
+    {
         return true;
     }
     let Some(dir) = entries() else { return false };
@@ -565,7 +567,9 @@ enum Found {
 
 /// The entry named `name`: still in the writer's queue, or on disk.
 fn read(name: &str) -> Found {
-    if let Some(blob) = QUEUED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|q| q.get(name)) {
+    if QUEUED_COUNT.load(Acquire) != 0
+        && let Some(blob) = QUEUED.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|q| q.get(name))
+    {
         return Found::Blob(blob.clone(), BlobSource::Queued);
     }
     let Some(dir) = entries() else { return Found::Absent };
@@ -727,7 +731,9 @@ pub(crate) static PASSED_OVER: AtomicU64 = AtomicU64::new(0);
 
 /// Blobs handed to the writer and not on disk yet, by name: a second
 /// pipeline of the same name meanwhile is given this one.
-static QUEUED: Mutex<Option<HashMap<String, Arc<[u8]>>>> = Mutex::new(None);
+static QUEUED: std::sync::RwLock<Option<crate::host::FastMap<String, Arc<[u8]>>>> =
+    std::sync::RwLock::new(None);
+static QUEUED_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Both a cached load and a fresh compilation can enter the driver compiler.
 /// Keep the guard inside the attempt so a refused load still takes the usual
@@ -1051,10 +1057,10 @@ fn queue(name: &str, blob: Arc<[u8]>, replace: bool) {
         return;
     }
     COUNTS.queue_bytes_peak.fetch_max(QUEUED_BYTES.queued(), Relaxed);
-    let mut queued = QUEUED.lock().unwrap_or_else(|e| e.into_inner());
-    queued
-        .get_or_insert_with(HashMap::new)
-        .insert(name.to_owned(), Arc::clone(&blob));
+    let mut queued = QUEUED.write().unwrap_or_else(|e| e.into_inner());
+    let map = queued.get_or_insert_with(Default::default);
+    map.insert(name.to_owned(), Arc::clone(&blob));
+    QUEUED_COUNT.store(map.len(), Release);
     COUNTS
         .queue_peak
         .fetch_max(COUNTS.queue.fetch_add(1, Relaxed) + 1, Relaxed);
@@ -1075,12 +1081,13 @@ fn queue(name: &str, blob: Arc<[u8]>, replace: bool) {
 /// which a replacement under the same name does not change.
 fn forget(name: &str, blob: &Arc<[u8]>) {
     QUEUED_BYTES.release(blob.len() as u64);
-    if let Some(queued) = QUEUED.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+    if let Some(queued) = QUEUED.write().unwrap_or_else(|e| e.into_inner()).as_mut()
         && queued
             .get(name)
             .is_some_and(|entry| Arc::ptr_eq(entry, blob))
     {
         queued.remove(name);
+        QUEUED_COUNT.store(queued.len(), Release);
     }
     if COUNTS.queue.fetch_sub(1, AcqRel) == 1 {
         let (lock, done) = &FLUSH;
@@ -1422,13 +1429,23 @@ mod tests {
         let code = windows::core::HRESULT(0x8004_7a01u32 as i32);
         let before = (LOADED.load(Relaxed), DISK_LOADED.load(Relaxed));
         let attempts = RefCell::new(Vec::new());
-        QUEUED.lock().unwrap().get_or_insert_with(HashMap::new).insert(name.into(), Arc::from([7u8]));
+        {
+            let mut guard = QUEUED.write().unwrap();
+            let map = guard.get_or_insert_with(Default::default);
+            map.insert(name.into(), Arc::from([7u8]));
+            QUEUED_COUNT.store(map.len(), Release);
+        }
         let source = read(name);
         let result = pipeline(name, "compute", |attempt| {
             attempts.borrow_mut().push(attempt.cached.map(|bytes| bytes.to_vec()));
             Err(windows::core::Error::from(code))
         });
-        QUEUED.lock().unwrap().as_mut().unwrap().remove(name);
+        {
+            let mut guard = QUEUED.write().unwrap();
+            let map = guard.as_mut().unwrap();
+            map.remove(name);
+            QUEUED_COUNT.store(map.len(), Release);
+        }
         let refused = REFUSED.lock().unwrap().remove(&code.0);
         assert!(matches!(source, Found::Blob(_, BlobSource::Queued)));
         assert!(result.is_err());

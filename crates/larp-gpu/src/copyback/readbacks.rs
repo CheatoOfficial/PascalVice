@@ -806,16 +806,24 @@ fn verify(copy: &Copy, (hash, seq, sent): ([u8; 32], u64, u64)) {
         add(VERIFY_EQUAL, 1);
     } else {
         add(VERIFY_DIFFERENT, 1);
-        static SAID: Mutex<Vec<usize>> = Mutex::new(Vec::new());
-        let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
-        if !said.contains(&rb.start) {
-            said.push(rb.start);
-            tracing::warn!(
-                start = format_args!("{:#x}", rb.start),
-                len = rb.len,
-                "readback objects checked: the card's bytes differ from title memory at a read lock with no copy in \
-                 the air (said once per object)"
-            );
+        static SAID_FULL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !SAID_FULL.load(std::sync::atomic::Ordering::Relaxed) {
+            static SAID: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+            let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+            if said.len() >= 16 {
+                SAID_FULL.store(true, std::sync::atomic::Ordering::Relaxed);
+            } else if !said.contains(&rb.start) {
+                said.push(rb.start);
+                if said.len() >= 16 {
+                    SAID_FULL.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                tracing::warn!(
+                    start = format_args!("{:#x}", rb.start),
+                    len = rb.len,
+                    "readback objects checked: the card's bytes differ from title memory at a read lock with no copy in \
+                     the air (said once per object)"
+                );
+            }
         }
     }
 }

@@ -8,13 +8,14 @@ mod object_room;
 mod spare_jobs;
 mod steady_areas;
 
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 /// Title version 1.0.2.1.
 const BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
-/// Between two lines of the log.
-const EVERY: Duration = Duration::from_secs(60);
+/// Between two lines of the log, in milliseconds.
+const EVERY_MS: u64 = 60_000;
 
 /// Changes some bytes of the title's code.
 ///
@@ -25,17 +26,33 @@ unsafe fn change(base: usize, rva: usize, old: &[u8], new: &[u8], what: &str) ->
     unsafe { larp_loader::patch(base + rva, old, new) }.map_err(|e| format!("the engine: {what} at +{rva:#x}: {e}"))
 }
 
+fn should_log_at(last_ms: &AtomicU64, now_ms: u64, every_ms: u64) -> bool {
+    let stamp = now_ms.saturating_add(1);
+    let prev = last_ms.load(Ordering::Relaxed);
+    if prev == 0 {
+        if last_ms.compare_exchange(0, stamp, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+            return false;
+        }
+        let prev = last_ms.load(Ordering::Relaxed);
+        if stamp.saturating_sub(prev) < every_ms {
+            return false;
+        }
+        return last_ms.compare_exchange(prev, stamp, Ordering::Relaxed, Ordering::Relaxed).is_ok();
+    }
+    if stamp.saturating_sub(prev) < every_ms {
+        return false;
+    }
+    last_ms.compare_exchange(prev, stamp, Ordering::Relaxed, Ordering::Relaxed).is_ok()
+}
+
 /// Once a frame, on the title's thread that takes over the viewpoints.
 fn frame() {
-    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    static LAST_MS: AtomicU64 = AtomicU64::new(0);
     object_room::look();
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    if last.is_some_and(|at| at.elapsed() < EVERY) {
-        return;
-    }
-    let first = last.replace(Instant::now()).is_none();
-    drop(last);
-    if first {
+    let epoch = *EPOCH.get_or_init(Instant::now);
+    let now_ms = Instant::now().saturating_duration_since(epoch).as_millis().min(u64::MAX as u128) as u64;
+    if !should_log_at(&LAST_MS, now_ms, EVERY_MS) {
         return;
     }
     for line in [steady_areas::line(), spare_jobs::line(), object_room::line()].into_iter().flatten() {
@@ -85,5 +102,19 @@ mod tests {
             assert!(!super::asked(off), "{off:?}");
         }
         assert!(super::asked(Some("1")) && super::asked(Some(" on ")));
+    }
+
+    #[test]
+    fn frame_log_throttle_arms_then_logs_every_interval() {
+        use std::sync::atomic::AtomicU64;
+        let last = AtomicU64::new(0);
+        // First call arms without logging, even at t = 0 ms.
+        assert!(!super::should_log_at(&last, 0, super::EVERY_MS));
+        assert!(!super::should_log_at(&last, 59_999, super::EVERY_MS));
+        // Once the full interval has elapsed, logs once and resets the window.
+        assert!(super::should_log_at(&last, 60_000, super::EVERY_MS));
+        assert!(!super::should_log_at(&last, 60_000, super::EVERY_MS));
+        assert!(!super::should_log_at(&last, 119_999, super::EVERY_MS));
+        assert!(super::should_log_at(&last, 120_000, super::EVERY_MS));
     }
 }

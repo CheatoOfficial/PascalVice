@@ -896,7 +896,7 @@ mod tests {
     #[test]
     #[ignore = "needs an idle D3D12 device; the game holds one during a live session"]
     fn ray_valid_clamps_negative_tmin_and_rejects_nan_or_negative_tmax_on_gpu() {
-        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+        use windows::Win32::Graphics::Direct3D::{D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_12_0};
         use windows::Win32::Graphics::Direct3D12::*;
         use windows::Win32::Graphics::Dxgi::Common::*;
         use windows::Win32::Graphics::Dxgi::*;
@@ -913,9 +913,13 @@ mod tests {
                 let mut device: Option<ID3D12Device> = None;
                 if warp {
                     let adapter: IDXGIAdapter = factory.EnumWarpAdapter().map_err(err)?;
-                    D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device).map_err(err)?;
+                    if D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device).is_err() {
+                        D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, &mut device).map_err(err)?;
+                    }
                 } else {
-                    D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device).map_err(err)?;
+                    if D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device).is_err() {
+                        D3D12CreateDevice(None, D3D_FEATURE_LEVEL_11_0, &mut device).map_err(err)?;
+                    }
                     if let Some(made) = &device
                         && let Ok(adapter) =
                             factory.EnumAdapterByLuid::<IDXGIAdapter1>(made.GetAdapterLuid())
