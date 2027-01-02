@@ -57,6 +57,17 @@ fn proxy_bypassed(value: Option<&str>) -> bool {
     value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
 }
 
+/// Says why the world is missing when the proxy was turned off on a card with
+/// no mesh shaders of its own: every mesh pipeline is refused there, and the
+/// game runs on with only the sky and the HUD. `mesh`: what the device said.
+pub(crate) fn report_bypass_without_mesh(mesh: bool) {
+    if !mesh && proxy_bypassed(std::env::var("LARP_MESH_PROXY").ok().as_deref()) {
+        tracing::error!(
+            "mesh shaders: LARP_MESH_PROXY is off, but this card has no mesh shaders of its own, so most of the world will not be drawn; take the LARP_MESH_PROXY line out of PascalVice.ini"
+        );
+    }
+}
+
 /// The mesh shader patch's module: the `d3d12.dll` beside the exe, loaded by
 /// full path once (0 when the file is missing or fails to load). With
 /// `LARP_MESH_PROXY=0` (off / false / no), the system `d3d12.dll` is loaded
