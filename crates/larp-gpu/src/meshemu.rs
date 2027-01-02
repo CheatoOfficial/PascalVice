@@ -1,6 +1,11 @@
 //! Cards without mesh shaders (GTX 10 / Pascal, GTX 9 / Maxwell, Volta):
 //! the mesh shader patch's `d3d12.dll` beside `larp.exe`.
 //!
+//! `LARP_MESH_PROXY=0` (also `off`, `false`, `no`) skips that proxy and binds
+//! the layer's delay-loaded `d3d12.dll` imports to the system `d3d12.dll`
+//! instead, for cards with native mesh shaders (Turing / GTX 16 and RTX
+//! cards). Off by default; the proxy path is unchanged.
+//!
 //! The title draws its world with mesh shaders. A card without them has
 //! every mesh pipeline refused (`crate::pipeline::host`), and nothing of
 //! the world is drawn. The mesh shader patch (a GPL-3.0 build of
@@ -46,9 +51,17 @@ use crate::barriers::{
 };
 use crate::host::{HostList, host};
 
+/// Whether `LARP_MESH_PROXY` explicitly turns the proxy off for the system
+/// `d3d12.dll` (native mesh shaders). Unset or any other value keeps the proxy.
+fn proxy_bypassed(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
 /// The mesh shader patch's module: the `d3d12.dll` beside the exe, loaded by
-/// full path once (0 when the file is missing or fails to load). The
-/// delay-load hook (`apps/larp/src/delayload.rs`) returns this handle for
+/// full path once (0 when the file is missing or fails to load). With
+/// `LARP_MESH_PROXY=0` (off / false / no), the system `d3d12.dll` is loaded
+/// by full path instead so cards with native mesh shaders skip the proxy.
+/// The delay-load hook (`apps/larp/src/delayload.rs`) returns this handle for
 /// `d3d12.dll`, so the layer's delay-loaded imports bind to it even if a
 /// mod, plugin or overlay loaded System32's `d3d12.dll` first (#76, #79).
 pub(crate) fn proxy_module() -> usize {
@@ -56,6 +69,28 @@ pub(crate) fn proxy_module() -> usize {
     *PROXY.get_or_init(|| {
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+        if proxy_bypassed(std::env::var("LARP_MESH_PROXY").ok().as_deref()) {
+            let root = std::env::var_os("SystemRoot")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+            let system = root.join("System32").join("d3d12.dll");
+            let wide: Vec<u16> = system.as_os_str().encode_wide().chain([0]).collect();
+            // SAFETY: a valid NUL-terminated path to the system DLL; the
+            // module stays loaded for the life of the process.
+            let module = unsafe { LoadLibraryW(wide.as_ptr()) };
+            if !module.is_null() {
+                tracing::info!(
+                    path = %system.display(),
+                    "mesh shaders: LARP_MESH_PROXY is off; bound d3d12 imports to the system d3d12.dll (native mesh shaders)"
+                );
+                return module as usize;
+            }
+            tracing::warn!(
+                path = %system.display(),
+                error = %std::io::Error::last_os_error(),
+                "mesh shaders: LARP_MESH_PROXY is off but the system d3d12.dll could not be loaded; using the proxy"
+            );
+        }
         let Ok(exe) = std::env::current_exe() else {
             return 0;
         };
@@ -1262,6 +1297,16 @@ mod tests {
             (Some("ab"), Indexed::Turns),
         ] {
             assert_eq!(Indexed::of(value), set, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn mesh_proxy_is_bypassed_only_by_an_off_word() {
+        for off in ["0", "off", "OFF", " false ", "no", "No"] {
+            assert!(proxy_bypassed(Some(off)), "{off:?}");
+        }
+        for on in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("yes")] {
+            assert!(!proxy_bypassed(on), "{on:?}");
         }
     }
 
