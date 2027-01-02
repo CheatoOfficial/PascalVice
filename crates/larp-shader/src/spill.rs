@@ -187,7 +187,8 @@ pub fn user_data(p: &mut Program, native: &NativeProgram) -> usize {
         .unwrap_or(0);
 
     // Each load through the pointer: its dwords become entry values.
-    let mut replaced: std::collections::HashMap<Value, Value> = Default::default();
+type Map<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<Fx>>;
+    let mut replaced: Map<Value, Value> = Default::default();
     let mut gone: Vec<(usize, usize)> = Vec::new();
     let mut inputs = p.inputs.clone();
     for (b, block) in p.blocks.iter().enumerate() {

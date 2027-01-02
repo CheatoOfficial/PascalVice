@@ -14,6 +14,7 @@ Merged into `main` since 0.9.27; no release has been built from these yet.
 
 - Faster hash collections now cover shader half-view analysis (#220), GPU copyback (#223), and page and heap tracking (#224). Shader and GPU library suites passed. In-game performance is unmeasured.
 - DirectStorage scheduling, streaming diagnostics, and the async call registry use FxHash collections (#226–#228). The HLE library suite passed 845 tests, with 7 ignored.
+- Spill rewriting's replaced-value map (#239) and the constant-edge scan (#240) use FxHash. The shader library tests passed (359 passed, 8 ignored); no in-game speedup measured.
 
 **Fixed**
 
