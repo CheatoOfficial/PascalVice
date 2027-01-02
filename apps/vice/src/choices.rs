@@ -401,8 +401,17 @@ impl Choices {
     pub fn suggested(card_gib: Option<f64>, screen: Size) -> Self {
         let (textures, pixels) = match card_gib {
             Some(g) if g < 4.5 => (2, 1280 * 720),
+            Some(g) if g >= 24.0 => (0, 3840 * 2160),
+            Some(g) if g >= 12.0 => (0, 2560 * 1440),
             Some(g) if g > 7.5 => (0, 1920 * 1080),
             _ => (1, 1664 * 936),
+        };
+        // High-end buckets never ask for more pixels than the screen offers.
+        let screen_pixels = screen.0.saturating_mul(screen.1).max(1);
+        let pixels = if pixels > 1920 * 1080 {
+            pixels.min(screen_pixels)
+        } else {
+            pixels
         };
         let offered = shaped(screen);
         let size = offered
@@ -885,6 +894,24 @@ mod tests {
             for (j, a) in q.answers.iter().enumerate() {
                 assert!(q.answers[..j].iter().all(|other| other.name != a.name));
             }
+        }
+    }
+
+    #[test]
+    fn high_vram_cards_start_at_1440p_or_2160p_within_the_screen() {
+        for (card, screen, want) in [
+            (Some(11.5), (2560, 1440), (1920, 1080)),
+            (Some(12.0), (2560, 1440), (2560, 1440)),
+            (Some(16.0), (3840, 2160), (2560, 1440)),
+            (Some(24.0), (3840, 2160), (3840, 2160)),
+            (Some(32.0), (3840, 2160), (3840, 2160)),
+            (Some(32.0), (2560, 1440), (2560, 1440)),
+            (Some(32.0), (1920, 1080), (1920, 1080)),
+            (Some(32.0), (3440, 1440), (3440, 1440)),
+            (Some(24.0), (1366, 768), (1280, 720)),
+        ] {
+            let c = Choices::suggested(card, screen);
+            assert_eq!((c.size, c.answers[TEXTURES]), (want, 0), "{card:?} on {screen:?}");
         }
     }
 }
