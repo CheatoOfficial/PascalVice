@@ -135,7 +135,7 @@ Almost everything lives in the launcher, and **F10** in game shows the live sett
 | --- | --- |
 | **Upscaling** | Native, Quality, Balanced, Performance or Ultra performance (1.0× down to 0.333×). |
 | **Upscaler** | Auto, FSR or XeSS. |
-| **Frame generation** | Off, 2×, 3× or 4× (3×/4× on RTX 40/50 with DLSS-G). |
+| **Frame generation** | Off, 2×, 3× or 4×. Use XeSS for 3×/4×. The NVIDIA/AMD path is experimental and requires the bundled runtime. |
 | **Frame generator** | Auto, MVFG (built in), XeSS or FSR. |
 | **Frame-rate target** | Off, your screen's refresh rate, or 60/90/120/144/165/240 fps *shown*. It lowers render scale, then detail, step by step. |
 | **Hang workaround** | Off, On (slower) or Light (indexed drawing off) for GTX 10 `0x887A0006` hangs. |
@@ -171,6 +171,7 @@ Use the [benchmark protocol](docs/benchmarking.md) when comparing settings, and 
 | Launcher presets and Auto | Draft PR [#44](https://github.com/CheatoOfficial/PascalVice/pull/44) — Preset row (Auto on this PC, Potato 60 shown, Low, Balanced, Quality, Ultra, Custom); unit tests and a Win32-driven UI check pass, not in a release. |
 | High-end PC scaling (RTX 5090 / 256 GB class) | Draft PRs [#49](https://github.com/CheatoOfficial/PascalVice/pull/49) (larger kept-mip, inflate and DStorage cache tiers, opt-in `VICE_CONSOLE=series-x` test override) and [#51](https://github.com/CheatoOfficial/PascalVice/pull/51) (1440p/2160p resolution suggestions); unit tests pass, GPU validation pending. Shipped in 0.9.27: [#50](https://github.com/CheatoOfficial/PascalVice/pull/50) engine worker scaling on 16+ logical CPUs / 32 GiB+ RAM and the lock fast paths #113-#118, #121 (see the 0.9.27 changelog). |
 | Native mesh shaders on Turing (GTX 16 series) | Draft PR [#195](https://github.com/CheatoOfficial/PascalVice/pull/195) adds an opt-in path that uses the system D3D12 runtime instead of the mesh emulation proxy. Unit tests pass; still needs a GTX 1660 Super run that reaches the world with native mesh shader support. |
+| XeSS frame generation on NVIDIA/AMD | Draft PR [#63](https://github.com/CheatoOfficial/PascalVice/pull/63) adds explicit 3× and 4× with the bundled XeSS runtime. Configure it before launch. Real GPU validation is pending. |
 | Pre-SSE4.1 CPUs (Merom/Conroe, K10, Athlon 64) | Research only - baseline `vodka-v1.exe` exists with PR #41, but the translator and loader need an SSE2/SSE3 lowering target and CPUID path. Not started; very old CPUs will be CPU-bound. |
 | Fermi and older GPUs | Not planned - Fermi is FL 11_0 / SM 5.1 / no enhanced barriers; the engine needs SM 6.6 DXIL + enhanced barriers. GeForce 200 and older have no D3D12. |
 | Single-file launcher | A self-extracting single-exe prototype exists; packaging will follow a release built with the Core 2 engine. |

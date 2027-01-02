@@ -70,7 +70,7 @@ A community workaround keeps the game on the HDD and moves those items to an SSD
 
 ## Upscaler and frame generation runtimes
 
-The package carries AMD's FidelityFX SDK 2.4.0 runtime (upscaler 4.1.2, frame generation 4.0.2), Intel's XeSS SDK 3.0.2 and NVIDIA Streamline 2.14.16 support (the NVIDIA DLLs are not redistributed). AMD's loader picks the newest FSR upscaler the card offers: FSR 4.x on supported AMD cards (the SDK 2.4.0 notes list RDNA 2 / RX 6000 and newer; RX 6000 has not been verified with PascalVice yet), otherwise FSR 3.1 on GTX 10, RX 580, RDNA 1 and other cards. FSR frame generation runs at 2x only (one generated frame per real frame). The engine logs name the versions the runtimes offer.
+The package carries AMD's FidelityFX SDK 2.4.0 runtime (upscaler 4.1.2, frame generation 4.0.2), Intel's XeSS SDK 3.0.2 and NVIDIA Streamline 2.14.16 support (the NVIDIA DLLs are not redistributed). AMD's loader picks the newest FSR upscaler the card offers: FSR 4.x on supported AMD cards (the SDK 2.4.0 notes list RDNA 2 / RX 6000 and newer; RX 6000 has not been verified with PascalVice yet), otherwise FSR 3.1 on GTX 10, RX 580, RDNA 1 and other cards. FSR frame generation runs at 2x only (one generated frame per real frame). This draft adds experimental XeSS frame generation at 3x and 4x on NVIDIA and AMD cards with the bundled `libxess_fg.dll` 1.3.1.78. Select XeSS as the frame generator and 3x or 4x before launch. The draft uses the bundled runtime to enable and pace the extra frames. Other DLL builds keep the SDK cap. The engine logs name the versions the runtimes offer.
 
 ## Known problems and what we know so far
 

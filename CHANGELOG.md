@@ -38,7 +38,7 @@ Merged into `main` since 0.9.27; no release has been built from these yet.
 - Phone lux diagnostic (draft PR #72): opt-in `LARP_LOG_PHONE_LUX=1` logs the title's lux buffer `[L, 1/L, 8, 1/8]`
   every 5 s with the floor and emissive boost ratios and a one-time used-binding list. Off by default; unit tests pass
   and GPU-tested in game (L 256 outdoors at noon, 13.6 in the motel room). Not merged, not in a release.
-- XeSS frame generation 3x/4x off Intel Arc (draft PR #63): unlock and pacing work, not live-tested. Not merged.
+- XeSS frame generation on NVIDIA/AMD (draft PR #63) adds experimental 3x and 4x for explicit requests with the bundled runtime. Applies after a restart. Real GPU validation is pending.
 - Mesh and draw recording optimizations for low-core and high-core CPUs (draft PR #61): tests pass, GPU validation
   pending. Not merged.
 - Repository moderation guard for malware lures and prompt injection (draft PR #54): deterministic scanner with unit

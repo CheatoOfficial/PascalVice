@@ -67,18 +67,18 @@ pub static QUESTIONS: [Question; 14] = [
     Question {
         key: "frames",
         label: "Frame generation",
-        hint: "Adds pictures between the real ones: smoother, and the game reacts a little later. 3x and 4x need Frame generator XeSS on an Intel Arc card; MVFG, FSR and XeSS on NVIDIA/AMD run 2x. Auto starts at 2x. (The DLSS frame generator is not part of this build.)",
+        hint: "Adds pictures between the real ones, with some input delay. Choose XeSS for 3x or 4x and restart to apply. On NVIDIA and AMD, 3x and 4x are experimental and require the bundled runtime. MVFG and FSR run at 2x.",
         answers: &[
             answer("off", "Off", &[("LARP_FRAME_GENERATION", "off")]),
             answer("2x", "2x", &[("LARP_FRAME_GENERATION", "2x"), ("LARP_SWAPCHAIN_BUFFERS", "4")]),
             answer(
                 "3x (RTX 40/50)",
-                "3x (Intel Arc XeSS)",
+                "3x (XeSS)",
                 &[("LARP_FRAME_GENERATION", "3x"), ("LARP_SWAPCHAIN_BUFFERS", "4")],
             ),
             answer(
                 "4x (RTX 40/50)",
-                "4x (Intel Arc XeSS)",
+                "4x (XeSS)",
                 &[("LARP_FRAME_GENERATION", "4x"), ("LARP_SWAPCHAIN_BUFFERS", "4")],
             ),
             answer(
@@ -95,7 +95,7 @@ pub static QUESTIONS: [Question; 14] = [
     Question {
         key: "generator",
         label: "Frame generator",
-        hint: "What draws the added pictures. MVFG is this build's own and runs at 2x. XeSS (Intel) runs at 2x on NVIDIA and AMD cards; 3x and 4x with it need Intel Arc. FSR (AMD) runs at 2x on any card. Auto: MVFG.",
+        hint: "What draws the added pictures. MVFG and FSR run at 2x. XeSS supports higher multipliers on Intel Arc. This draft also tries explicit 3x and 4x with the bundled XeSS runtime on NVIDIA and AMD. Auto selects MVFG.",
         answers: &[
             answer("auto", "Auto (recommended)", &[("LARP_FRAME_GENERATOR", "mvfg")]),
             answer("mvfg", "MVFG (built in)", &[("LARP_FRAME_GENERATOR", "mvfg")]),
@@ -492,39 +492,21 @@ impl Choices {
         }
     }
 
-    /// The highest frame-generation multiplier the chosen frame generator
-    /// reaches on this PC (2x, or 4x with XeSS on an Intel Arc card), and its
-    /// name for warnings.
-    fn frame_generation_most(&self) -> (u32, &'static str) {
-        match QUESTIONS[GENERATOR].answers[self.answers[GENERATOR]].name {
-            "xess" if self.arc => (4, "XeSS on Intel Arc"),
-            "xess" => (2, "XeSS on NVIDIA and AMD"),
-            "fsr" => (2, "FSR"),
-            _ => (2, "MVFG"),
-        }
-    }
-
-    /// A warning for the line under the questions when Frame generation asks
-    /// for more than the chosen Frame generator runs at on this PC; empty
-    /// when the choice fits.
+    /// The launcher warns about generator caps and experimental XeSS requests.
     pub fn frame_generation_warning(&self) -> String {
         let asked = match QUESTIONS[FRAMES].answers[self.answers[FRAMES]].name {
             "3x (RTX 40/50)" => 3,
             "4x (RTX 40/50)" => 4,
             _ => return String::new(),
         };
-        let (most, generator) = self.frame_generation_most();
-        if asked <= most {
-            return String::new();
+        match QUESTIONS[GENERATOR].answers[self.answers[GENERATOR]].name {
+            "xess" if self.arc => String::new(),
+            "xess" => format!(
+                "XeSS {asked}x is experimental on this GPU and requires the bundled XeSS runtime. The game log reports the active multiplier."
+            ),
+            "fsr" => format!("Frame generation {asked}x will run at 2x with FSR. Choose XeSS for {asked}x."),
+            _ => format!("Frame generation {asked}x will run at 2x with MVFG. Choose XeSS for {asked}x."),
         }
-        let reason = match generator {
-            "MVFG" => "MVFG tops out at 2x.",
-            "FSR" => "FSR runs at 2x only.",
-            _ => "XeSS frame generation runs at 2x on NVIDIA and AMD cards.",
-        };
-        format!(
-            "Frame generation {asked}x will run at 2x here: {reason} 3x and 4x need Frame generator XeSS on an Intel Arc card."
-        )
     }
 
     /// The row of the engine's menu that `switch` only suggests a value for,
@@ -845,9 +827,9 @@ mod tests {
     }
 
     #[test]
-    fn frame_generation_warns_when_the_generator_caps_it_at_2x() {
-        assert!(QUESTIONS[FRAMES].answers[2].text.contains("Intel Arc XeSS"));
-        assert!(QUESTIONS[FRAMES].answers[3].text.contains("Intel Arc XeSS"));
+    fn frame_generation_warns_when_the_choice_is_capped_or_experimental() {
+        assert_eq!(QUESTIONS[FRAMES].answers[2].text, "3x (XeSS)");
+        assert_eq!(QUESTIONS[FRAMES].answers[3].text, "4x (XeSS)");
         let mut c = tested();
         assert_eq!(c.frame_generation_warning(), "");
         c.answers[FRAMES] = 2; // 3x
@@ -855,7 +837,7 @@ mod tests {
         assert!(warning.contains("3x will run at 2x"), "{warning}");
         assert!(warning.contains("MVFG"), "{warning}");
         c.answers[GENERATOR] = 2; // XeSS, but not on an Intel Arc card
-        assert!(c.frame_generation_warning().contains("NVIDIA and AMD"));
+        assert!(c.frame_generation_warning().contains("XeSS 3x is experimental"));
         c.arc = true; // XeSS on Intel Arc: 3x and 4x fit
         assert_eq!(c.frame_generation_warning(), "");
         c.answers[FRAMES] = 3; // 4x
@@ -865,6 +847,9 @@ mod tests {
         c.answers[GENERATOR] = 3; // FSR runs at 2x only
         assert!(c.frame_generation_warning().contains("FSR"));
         c.arc = false;
+        c.answers[GENERATOR] = 2;
+        assert!(c.frame_generation_warning().contains("XeSS 4x is experimental"));
+        c.answers[GENERATOR] = 3;
         assert!(c.frame_generation_warning().contains("4x will run at 2x"));
         c.answers[FRAMES] = 1; // 2x and Off never warn
         assert_eq!(c.frame_generation_warning(), "");
