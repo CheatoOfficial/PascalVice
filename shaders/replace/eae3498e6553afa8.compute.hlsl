@@ -4,8 +4,8 @@
 // offsets b8f3 writes at and the indirect group counts of the CS_ShadowRenderTiled* programs.
 //
 // The console counts per wave of 64 and sums over the 16 waves in group-shared memory. Only the totals leave
-// the program, so here each thread adds its own tile to a group-shared counter: no wave operation, no
-// numbering of threads, any host wave size.
+// the program, so here each host wave counts its lanes per class with WaveActiveCountBits and its first lane
+// adds that wave total to the group-shared counter: no numbering of threads, any host wave size.
 //
 // Why replaced: on an NVIDIA 32-lane host under vkd3d-proton the translation's counts came out far too low
 // (120 tiles in the 18 shadow lists where 1386 had their bit set), so the writer's ranges overlapped and the
@@ -93,8 +93,9 @@ void main(uint3 group_id : SV_GroupID, uint t : SV_GroupIndex)
     [unroll]
     for (uint c = 0u; c < 25u; c += 1u)
     {
-        if ((mask & (1u << c)) != 0u)
-            InterlockedAdd(counts[c], 1u);
+        uint wave_count = WaveActiveCountBits((mask & (1u << c)) != 0u);
+        if (WaveIsFirstLane() && wave_count != 0u)
+            InterlockedAdd(counts[c], wave_count);
     }
     GroupMemoryBarrierWithGroupSync();
 

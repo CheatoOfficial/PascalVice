@@ -39,10 +39,12 @@ fn the_count_depends_on_no_wave_size() {
         .map(|l| l.split("//").next().unwrap_or(""))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(
-        !code.contains("Wave"),
-        "a wave operation or WaveSize in the count"
-    );
+    for forbidden in ["WaveSize", "WaveGetLaneIndex", "WaveGetLaneCount"] {
+        assert!(
+            !code.contains(forbidden),
+            "wave-size-dependent operation {forbidden:?} in the count"
+        );
+    }
 }
 
 /// The lines of `source` without comments and indentation, empty ones left out.
@@ -88,14 +90,17 @@ const CLEARED: &[&str] = &[
     "GroupMemoryBarrierWithGroupSync();",
 ];
 
-/// Right after the class selection: one added to the counter of each class in the tile's
-/// mask (empty for a tile that is not live), then every thread past all the adds.
+/// Right after the class selection: each host wave counts its lanes per class with
+/// `WaveActiveCountBits` and its first lane adds that total to the group-shared counter
+/// (independent of host wave size because all lanes are active in the uniform loop),
+/// then every thread passes all the adds.
 const ADDED: &[&str] = &[
     "[unroll]",
     "for (uint c = 0u; c < 25u; c += 1u)",
     "{",
-    "if ((mask & (1u << c)) != 0u)",
-    "InterlockedAdd(counts[c], 1u);",
+    "uint wave_count = WaveActiveCountBits((mask & (1u << c)) != 0u);",
+    "if (WaveIsFirstLane() && wave_count != 0u)",
+    "InterlockedAdd(counts[c], wave_count);",
     "}",
     "GroupMemoryBarrierWithGroupSync();",
 ];
@@ -159,7 +164,7 @@ fn the_count_adds_each_live_tile_to_its_classes_and_stores_the_totals() {
         [
             "groupshared uint counts[25];",
             "counts[t] = 0u;",
-            "InterlockedAdd(counts[c], 1u);",
+            "InterlockedAdd(counts[c], wave_count);",
             "bv.Store(min(off_s < bs ? off : off_s, MAX_BYTE), counts[t]);",
         ],
         "the counters are used only to clear, add and store"
