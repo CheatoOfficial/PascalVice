@@ -138,11 +138,15 @@ pub enum Live {
     /// where `LARP_MESH_INDEXED` allows it (`crate::meshemu`): what that saves,
     /// and what it costs to go without.
     MeshIndexed,
+    /// The title's barriers for mesh draws order the compute passes that stand
+    /// in for them too, on cards without mesh shaders (`crate::barriers`).
+    /// Starts off: what it costs is not measured.
+    MeshCompute,
 }
 
 /// Each switch, its name in the file, its variable, and how it starts
 /// without one.
-const ALL: [(Live, &str, &str, bool); 35] = [
+const ALL: [(Live, &str, &str, bool); 36] = [
     (Live::MipUpdates, "mip_updates", "LARP_SMOOTH_MIP_UPDATES", true),
     (Live::TextureCopies, "texture_copies", "LARP_SMOOTH_TEXTURE_COPIES", true),
     (Live::Waits, "waits", "LARP_SMOOTH_WAITS", true),
@@ -178,6 +182,7 @@ const ALL: [(Live, &str, &str, bool); 35] = [
     (Live::Letters, "letters", "LARP_LIVE_LETTERS", true),
     (Live::Generation, "generation", "LARP_LIVE_GENERATION", true),
     (Live::MeshIndexed, "mesh_indexed", "LARP_LIVE_MESH_INDEXED", true),
+    (Live::MeshCompute, "mesh_compute", "LARP_MESH_COMPUTE_BARRIERS", false),
 ];
 
 static ON: LazyLock<[AtomicBool; ALL.len()]> = LazyLock::new(|| {

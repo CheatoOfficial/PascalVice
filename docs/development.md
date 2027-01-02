@@ -54,5 +54,6 @@ Set `LARP_LIVE_SWITCHES = <file>` in the launcher's ini. The engine rereads that
 | --- | --- |
 | `<name>=0` or `<name>=1` | Turns a switch from the list in `crates/larp-gpu/src/live.rs` off or on |
 | `mesh_indexed=0` or `=1` | Indexed mesh drawing, where `LARP_MESH_INDEXED` allows it |
+| `mesh_compute=0` or `=1` | The game's barriers for mesh draws also order the compute passes that replace them on cards without mesh shaders. Starts off, or as `LARP_MESH_COMPUTE_BARRIERS` says |
 | `drain=<n>`, `off` or `default` | How many emulated mesh draws may be in flight. Works only if `LARP_MESH_DRAIN` was set at launch |
 | `drain=<n>@<program,program>` or `@all` | The same for the named programs only |
