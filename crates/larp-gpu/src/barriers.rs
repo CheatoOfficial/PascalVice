@@ -114,6 +114,7 @@ const SYNC_BUILD_RTAS: u32 = 0x80_0000;
 const SYNC_COPY_RTAS: u32 = 0x100_0000;
 // D3D12_BARRIER_ACCESS bits.
 pub(crate) const ACCESS_COMMON: u32 = 0;
+const ACCESS_VERTEX_BUFFER: u32 = 0x1;
 const ACCESS_CONSTANT_BUFFER: u32 = 0x2;
 pub(crate) const ACCESS_INDEX_BUFFER: u32 = 0x4;
 const ACCESS_RENDER_TARGET: u32 = 0x8;
@@ -1121,6 +1122,24 @@ fn dedup_globals_with(kept: &mut Vec<Global>, merge_enabled: bool) {
     kept.truncate(write);
 }
 
+/// The syncs of a mesh draw's own stage, which the mesh shader patch runs as
+/// a compute pass.
+const MESH_STAGE: u32 = SYNC_VERTEX_SHADING | SYNC_DRAW;
+
+/// Whether the title's barriers that order the mesh stage order compute
+/// shading with it, on cards where the mesh shader patch runs mesh programs
+/// in compute passes. Off unless `LARP_MESH_COMPUTE_BARRIERS=1` or the live
+/// switch `mesh_compute` says so: what it costs is not measured.
+fn mesh_compute() -> bool {
+    crate::live::on(crate::live::Live::MeshCompute) && crate::meshemu::patch()
+}
+
+/// One side of an entry with [`mesh_compute`]: its sync, with compute shading
+/// where it has the mesh stage. SPLIT and NONE have no stage, ALL has every.
+fn with_mesh_compute(sync: u32) -> u32 {
+    if sync & SYNC_ALL == 0 && sync & MESH_STAGE != 0 { sync | SYNC_COMPUTE_SHADING } else { sync }
+}
+
 impl Read {
     /// The kept entries that order execute-indirect after them also order
     /// the clamp's read of the record, a compute shader's (`crate::indirect`)
@@ -1130,9 +1149,27 @@ impl Read {
     /// promise it.) Those that order vertex shading order the index pass of
     /// the mesh draws after them too, which reads what their vertex shaders
     /// read (`crate::meshemu::reads_for_vertices`).
+    /// With `mesh` ([`mesh_compute`]) either side that has the mesh stage gets
+    /// COMPUTE_SHADING, in texture entries too where a compute shader may have
+    /// the side's access; a vertex buffer's read is a shader resource's there.
+    /// The patch's own compute pass reads what the mesh program reads, also
+    /// with indexed drawing off. From SandyPascal (alerthw, e6600c0d).
     /// Validate the widened access pair in the same pass. Pairs D3D12
     /// refuses in a global barrier keep their syncs and name any access.
-    fn widen(&mut self) {
+    fn widen(&mut self, mesh: bool) {
+        if mesh {
+            for t in &mut self.textures {
+                for i in 0..2 {
+                    let access = t.access[i];
+                    if access != ACCESS_NO_ACCESS
+                        && (access & (ACCESS_SHADER_RESOURCE | ACCESS_UNORDERED_ACCESS) != 0
+                            || (access == ACCESS_COMMON && t.layout[i] == LAYOUT_COMMON))
+                    {
+                        t.sync[i] = with_mesh_compute(t.sync[i]);
+                    }
+                }
+            }
+        }
         for g in &mut self.kept {
             #[cfg(feature = "diagnostics")]
             let before = *g;
@@ -1144,6 +1181,14 @@ impl Read {
             }
             if g.sync[1] & (SYNC_DRAW | SYNC_VERTEX_SHADING) != 0 && crate::meshemu::reads_for_vertices() {
                 g.sync[1] |= SYNC_COMPUTE_SHADING;
+            }
+            if mesh {
+                for i in 0..2 {
+                    g.sync[i] = with_mesh_compute(g.sync[i]);
+                    if g.access[i] != ACCESS_NO_ACCESS && g.access[i] & ACCESS_VERTEX_BUFFER != 0 {
+                        g.access[i] |= ACCESS_SHADER_RESOURCE;
+                    }
+                }
             }
             #[cfg(feature = "diagnostics")]
             {
@@ -1240,7 +1285,8 @@ impl Read {
     /// Finalize the reusable buffers before publishing any layout. The list,
     /// folded preludes and immediate recording all consume these same tuples.
     fn prepare_for_list(&mut self, compute: bool) {
-        self.widen();
+        // (A compute list draws no meshes.)
+        self.widen(!compute && mesh_compute());
         dedup_globals(&mut self.kept);
         if compute {
             for global in &mut self.kept {
@@ -3605,13 +3651,63 @@ mod tests {
         for access in [ACCESS_SHADER_RESOURCE, ACCESS_DEPTH_STENCIL_WRITE] {
             read.keep(Global { sync: [SYNC_ALL, SYNC_EXECUTE_INDIRECT], access: [access, ACCESS_INDIRECT_ARGUMENT] });
         }
-        read.widen();
+        read.widen(false);
         assert!(read.orders_indirect);
         assert!(read.kept.iter().all(|g| g.sync == [SYNC_ALL, SYNC_EXECUTE_INDIRECT | SYNC_COMPUTE_SHADING]));
         assert_eq!(read.kept[0].access, [ACCESS_SHADER_RESOURCE, ACCESS_INDIRECT_ARGUMENT | ACCESS_SHADER_RESOURCE]);
         assert_eq!(read.kept[1].access, [ACCESS_COMMON; 2]);
         #[cfg(feature = "diagnostics")]
         assert_eq!((read.widened, read.any_access), (2, 1));
+    }
+
+    #[test]
+    fn mesh_stage_entries_order_the_patch_s_compute_pass_too() {
+        let (vertex, compute) = (SYNC_VERTEX_SHADING, SYNC_COMPUTE_SHADING);
+        let (write, srv) = (ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE);
+        let global = |sync, access| Global { sync, access };
+        let texture = |sync, access, layout| Texture {
+            sync,
+            access,
+            layout,
+            resource: std::ptr::null_mut(),
+            sub: WHOLE,
+            flags: 0,
+        };
+        let globals = [
+            // Written for a mesh draw, and written again after one.
+            (global([compute, vertex], [write, ACCESS_VERTEX_BUFFER]), [compute, vertex | compute], [write, ACCESS_VERTEX_BUFFER | srv]),
+            (global([SYNC_DRAW, compute], [srv, write]), [SYNC_DRAW | compute, compute], [srv, write]),
+            // No mesh stage, or one that stands alone.
+            (global([compute, SYNC_PIXEL_SHADING], [write, srv]), [compute, SYNC_PIXEL_SHADING], [write, srv]),
+            (global([SYNC_ALL; 2], [ACCESS_COMMON; 2]), [SYNC_ALL; 2], [ACCESS_COMMON; 2]),
+            (global([compute, SYNC_SPLIT], [write, srv]), [compute, SYNC_SPLIT], [write, srv]),
+        ];
+        let (uav, read) = (LAYOUT_UNORDERED_ACCESS, LAYOUT_GENERIC_READ);
+        let textures = [
+            (texture([compute, vertex], [write, srv], [uav, read]), [compute, vertex | compute]),
+            // A compute shader cannot have a render target's access.
+            (texture([SYNC_DRAW, vertex], [ACCESS_RENDER_TARGET, srv], [LAYOUT_RENDER_TARGET, read]), [SYNC_DRAW, vertex | compute]),
+            (texture([SYNC_NONE, vertex], [ACCESS_NO_ACCESS, srv], [LAYOUT_UNDEFINED, read]), [SYNC_NONE, vertex | compute]),
+            (texture([SYNC_SPLIT, vertex], [write, srv], [uav, read]), [SYNC_SPLIT, vertex | compute]),
+        ];
+        let filled = || {
+            let mut r = Read::default();
+            r.kept.extend(globals.iter().map(|g| g.0));
+            r.textures.extend(textures.iter().map(|t| t.0));
+            r
+        };
+        let mut on = filled();
+        on.widen(true);
+        for (got, (_, sync, access)) in on.kept.iter().zip(&globals) {
+            assert_eq!((got.sync, got.access), (*sync, *access));
+        }
+        for (got, (was, sync)) in on.textures.iter().zip(&textures) {
+            assert_eq!((got.sync, got.access, got.layout), (*sync, was.access, was.layout));
+        }
+        let mut off = filled();
+        off.widen(false);
+        assert!(off.textures.iter().zip(&textures).all(|(got, (was, _))| got.sync == was.sync));
+        assert_eq!(off.kept[1], globals[1].0);
     }
 
     #[test]
