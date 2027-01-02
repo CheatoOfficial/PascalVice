@@ -13923,6 +13923,7 @@ impl Host {
         *MESH.get_or_init(|| {
             let mesh = mesh_shader_support(&self.device).unwrap_or(false);
             tracing::info!(supported = mesh, "host device: mesh shaders");
+            crate::meshemu::report_bypass_without_mesh(mesh);
             mesh
         })
     }
