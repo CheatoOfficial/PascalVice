@@ -95,6 +95,18 @@ fn err(e: windows::core::Error) -> String {
     e.message().to_string()
 }
 
+/// The name of a feature level for the device log, e.g. `11_0` or `12_0`.
+fn feature_level_name(level: D3D_FEATURE_LEVEL) -> &'static str {
+    match level.0 {
+        0xc200 => "12_2",
+        0xc100 => "12_1",
+        0xc000 => "12_0",
+        0xb100 => "11_1",
+        0xb000 => "11_0",
+        _ => "other",
+    }
+}
+
 /// Creates a D3D12 device at `first`, retrying at `fallback` if the first call fails.
 /// Maxwell 1 cards (GTX 750/750 Ti, GM107) create D3D12 devices only at FL 11_0;
 /// the Shader Model 6.6 check in [`Host::new`] still decides whether it is usable.
@@ -104,8 +116,37 @@ fn create_device_at_levels(
     mut create: impl FnMut(D3D_FEATURE_LEVEL) -> windows::core::Result<ID3D12Device>,
 ) -> windows::core::Result<ID3D12Device> {
     match create(first) {
-        Ok(device) => Ok(device),
-        Err(_) => create(fallback),
+        Ok(device) => {
+            tracing::info!(
+                feature_level = feature_level_name(first),
+                raw = first.0,
+                "shader check device: created at the preferred feature level"
+            );
+            Ok(device)
+        }
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                "shader check device: D3D12CreateDevice failed at the preferred feature level; trying the fallback"
+            );
+            match create(fallback) {
+                Ok(device) => {
+                    tracing::info!(
+                        feature_level = feature_level_name(fallback),
+                        raw = fallback.0,
+                        "shader check device: created at the fallback feature level"
+                    );
+                    Ok(device)
+                }
+                Err(fallback_error) => {
+                    tracing::warn!(
+                        %fallback_error,
+                        "shader check device: D3D12CreateDevice failed at the fallback feature level"
+                    );
+                    Err(fallback_error)
+                }
+            }
+        }
     }
 }
 
@@ -210,8 +251,17 @@ mod adapter_tests {
                 D3D12CreateDevice(&adapter, level, &mut device)?;
                 device.ok_or_else(windows::core::Error::empty)
             });
-            assert!(made.is_ok(), "FL 11_0 fallback should create a WARP device");
+            let made = made.expect("FL 11_0 fallback should create a WARP device");
             assert_eq!(levels, [D3D_FEATURE_LEVEL_12_0.0, D3D_FEATURE_LEVEL_11_0.0]);
+            let mut sm = D3D12_FEATURE_DATA_SHADER_MODEL { HighestShaderModel: D3D_SHADER_MODEL_6_6 };
+            made.CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, (&raw mut sm).cast(), size_of_val(&sm) as u32)
+                .expect("WARP answers the shader model query");
+            eprintln!("WARP shader-check device reports SM {:#x}", sm.HighestShaderModel.0);
+            assert!(
+                sm.HighestShaderModel.0 >= D3D_SHADER_MODEL_6_6.0,
+                "WARP FL 11_0 device reports SM {:#x} only",
+                sm.HighestShaderModel.0
+            );
         }
     }
 }
