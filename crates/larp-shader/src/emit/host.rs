@@ -95,6 +95,61 @@ fn err(e: windows::core::Error) -> String {
     e.message().to_string()
 }
 
+/// The name of a feature level for the device log, e.g. `11_0` or `12_0`.
+fn feature_level_name(level: D3D_FEATURE_LEVEL) -> &'static str {
+    match level.0 {
+        0xc200 => "12_2",
+        0xc100 => "12_1",
+        0xc000 => "12_0",
+        0xb100 => "11_1",
+        0xb000 => "11_0",
+        _ => "other",
+    }
+}
+
+/// Creates a D3D12 device at `first`, retrying at `fallback` if the first call fails.
+/// Maxwell 1 cards (GTX 750/750 Ti, GM107) create D3D12 devices only at FL 11_0;
+/// the Shader Model 6.6 check in [`Host::new`] still decides whether it is usable.
+fn create_device_at_levels(
+    first: D3D_FEATURE_LEVEL,
+    fallback: D3D_FEATURE_LEVEL,
+    mut create: impl FnMut(D3D_FEATURE_LEVEL) -> windows::core::Result<ID3D12Device>,
+) -> windows::core::Result<ID3D12Device> {
+    match create(first) {
+        Ok(device) => {
+            tracing::info!(
+                feature_level = feature_level_name(first),
+                raw = first.0,
+                "shader check device: created at the preferred feature level"
+            );
+            Ok(device)
+        }
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                "shader check device: D3D12CreateDevice failed at the preferred feature level; trying the fallback"
+            );
+            match create(fallback) {
+                Ok(device) => {
+                    tracing::info!(
+                        feature_level = feature_level_name(fallback),
+                        raw = fallback.0,
+                        "shader check device: created at the fallback feature level"
+                    );
+                    Ok(device)
+                }
+                Err(fallback_error) => {
+                    tracing::warn!(
+                        %fallback_error,
+                        "shader check device: D3D12CreateDevice failed at the fallback feature level"
+                    );
+                    Err(fallback_error)
+                }
+            }
+        }
+    }
+}
+
 /// The graphics card the run uses: the first hardware adapter whose name
 /// holds `LARP_ADAPTER` (any case; `VICTORY_ADAPTER` is read too), else the
 /// hardware adapter with the most memory of its own. Windows' first adapter
@@ -142,7 +197,7 @@ fn pick_adapter<A>(all: Vec<(A, String, u64)>, named: Option<&str>) -> Option<(A
 
 #[cfg(test)]
 mod adapter_tests {
-    use super::pick_adapter;
+    use super::*;
 
     fn cards() -> Vec<((), String, u64)> {
         vec![
@@ -160,6 +215,54 @@ mod adapter_tests {
         // A name no card has: the rule as without one.
         assert_eq!(pick_adapter(cards(), Some("rtx 4090")).unwrap().1, "NVIDIA GeForce GTX 1080");
         assert!(pick_adapter(Vec::<((), String, u64)>::new(), None).is_none());
+    }
+
+    #[test]
+    fn shader_check_device_falls_back_from_fl_12_0_to_11_0_on_warp() {
+        let _serial = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Both attempts refused: the fallback is tried once and the error comes back.
+        let mut levels = Vec::new();
+        let refused = create_device_at_levels(D3D_FEATURE_LEVEL_12_0, D3D_FEATURE_LEVEL_11_0, |level| {
+            levels.push(level.0);
+            Err(windows::core::Error::new(DXGI_ERROR_UNSUPPORTED, "refused for the test"))
+        });
+        assert!(refused.is_err());
+        assert_eq!(levels, [D3D_FEATURE_LEVEL_12_0.0, D3D_FEATURE_LEVEL_11_0.0]);
+
+        // Real WARP device: fail the first level, then create via the FL 11_0 fallback.
+        // SAFETY: local DXGI factory/WARP adapter and valid device out pointer.
+        unsafe {
+            let Ok(factory) = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0)) else {
+                return;
+            };
+            let Ok(adapter) = factory.EnumWarpAdapter::<IDXGIAdapter>() else {
+                return;
+            };
+            let mut levels = Vec::new();
+            let made = create_device_at_levels(D3D_FEATURE_LEVEL_12_0, D3D_FEATURE_LEVEL_11_0, |level| {
+                levels.push(level.0);
+                if levels.len() == 1 {
+                    return Err(windows::core::Error::new(
+                        DXGI_ERROR_UNSUPPORTED,
+                        "first attempt refused for the test",
+                    ));
+                }
+                let mut device: Option<ID3D12Device> = None;
+                D3D12CreateDevice(&adapter, level, &mut device)?;
+                device.ok_or_else(windows::core::Error::empty)
+            });
+            let made = made.expect("FL 11_0 fallback should create a WARP device");
+            assert_eq!(levels, [D3D_FEATURE_LEVEL_12_0.0, D3D_FEATURE_LEVEL_11_0.0]);
+            let mut sm = D3D12_FEATURE_DATA_SHADER_MODEL { HighestShaderModel: D3D_SHADER_MODEL_6_6 };
+            made.CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, (&raw mut sm).cast(), size_of_val(&sm) as u32)
+                .expect("WARP answers the shader model query");
+            eprintln!("WARP shader-check device reports SM {:#x}", sm.HighestShaderModel.0);
+            assert!(
+                sm.HighestShaderModel.0 >= D3D_SHADER_MODEL_6_6.0,
+                "WARP FL 11_0 device reports SM {:#x} only",
+                sm.HighestShaderModel.0
+            );
+        }
     }
 }
 
@@ -194,15 +297,52 @@ impl Host {
                 let factory: IDXGIFactory4 =
                     CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).map_err(err)?;
                 let adapter: IDXGIAdapter = factory.EnumWarpAdapter().map_err(err)?;
-                D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device).map_err(err)?;
+                device = Some(
+                    create_device_at_levels(
+                        D3D_FEATURE_LEVEL_12_0,
+                        D3D_FEATURE_LEVEL_11_0,
+                        |level| {
+                            let mut made: Option<ID3D12Device> = None;
+                            // SAFETY: the live WARP adapter and valid out pointer.
+                            unsafe { D3D12CreateDevice(&adapter, level, &mut made) }?;
+                            made.ok_or_else(windows::core::Error::empty)
+                        },
+                    )
+                    .map_err(err)?,
+                );
             } else {
                 // The card the game plays on (`hardware_adapter`), so what
                 // is checked here holds there; else the default device.
+                // FL 12_0 first, FL 11_0 fallback for Maxwell 1 cards.
                 if let Some((adapter, _, _)) = hardware_adapter() {
-                    let _ = D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device);
+                    match create_device_at_levels(
+                        D3D_FEATURE_LEVEL_12_0,
+                        D3D_FEATURE_LEVEL_11_0,
+                        |level| {
+                            let mut made: Option<ID3D12Device> = None;
+                            // SAFETY: the live hardware adapter and valid out pointer.
+                            unsafe { D3D12CreateDevice(&adapter, level, &mut made) }?;
+                            made.ok_or_else(windows::core::Error::empty)
+                        },
+                    ) {
+                        Ok(made) => device = Some(made),
+                        Err(_) => {}
+                    }
                 }
                 if device.is_none() {
-                    D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device).map_err(err)?;
+                    device = Some(
+                        create_device_at_levels(
+                            D3D_FEATURE_LEVEL_12_0,
+                            D3D_FEATURE_LEVEL_11_0,
+                            |level| {
+                                let mut made: Option<ID3D12Device> = None;
+                                // SAFETY: valid out pointer for the default adapter.
+                                unsafe { D3D12CreateDevice(None, level, &mut made) }?;
+                                made.ok_or_else(windows::core::Error::empty)
+                            },
+                        )
+                        .map_err(err)?,
+                    );
                 }
                 // A machine without a graphics card gives the software
                 // adapter as its default device: that is no hardware

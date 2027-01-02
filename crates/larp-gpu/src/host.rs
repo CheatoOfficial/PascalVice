@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+use windows::Win32::Graphics::Direct3D::{
+    D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_12_0,
+};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
@@ -4308,10 +4310,7 @@ fn checked_device(
     }
     // SAFETY: a hardware adapter and feature buffers of the indicated sizes.
     unsafe {
-        let mut device: Option<ID3D12Device> = None;
-        D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, &mut device)
-            .inspect_err(|error| tracing::warn!(%error, "host device: D3D12CreateDevice failed"))?;
-        let device = device.ok_or_else(windows::core::Error::empty)?;
+        let device = create_host_device(adapter)?;
         let mut sm = D3D12_FEATURE_DATA_SHADER_MODEL { HighestShaderModel: D3D_SHADER_MODEL_6_6 };
         device.CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, (&raw mut sm).cast(), size_of_val(&sm) as u32)
             .inspect_err(|error| tracing::warn!(%error, "host device: shader model query failed"))?;
@@ -4324,6 +4323,182 @@ fn checked_device(
             .CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE1, (&raw mut arch).cast(), size_of_val(&arch) as u32)
             .is_ok() && arch.UMA.as_bool();
         Ok((device, integrated))
+    }
+}
+
+/// Creates the host device at the first feature level that accepts it: FL 12_0,
+/// then FL 11_0. Maxwell 1 cards (e.g. GTX 750 Ti) only create at FL 11_0, but
+/// can still expose Shader Model 6.6 and enhanced barriers; the shader-model
+/// and barrier checks in [`checked_device`] decide whether the device is usable.
+unsafe fn create_host_device(adapter: &IDXGIAdapter1) -> windows::core::Result<ID3D12Device> {
+    // SAFETY: the adapter is a live DXGI adapter and `device` is a valid out pointer.
+    unsafe { create_host_device_with(adapter, D3D_FEATURE_LEVEL_12_0, D3D_FEATURE_LEVEL_11_0) }
+}
+
+/// [`create_host_device`] with its feature levels named, so a test can make the
+/// first level fail and check the fallback.
+unsafe fn create_host_device_with(
+    adapter: &IDXGIAdapter1,
+    first: D3D_FEATURE_LEVEL,
+    fallback: D3D_FEATURE_LEVEL,
+) -> windows::core::Result<ID3D12Device> {
+    create_device_at_levels(first, fallback, |level| {
+        let mut device: Option<ID3D12Device> = None;
+        // SAFETY: the adapter is a live DXGI adapter and `device` is a valid out pointer.
+        unsafe { D3D12CreateDevice(adapter, level, &mut device) }?;
+        Ok(device)
+    })
+}
+
+/// The name of a feature level for the device log, e.g. `11_0` or `12_0`.
+fn feature_level_name(level: D3D_FEATURE_LEVEL) -> &'static str {
+    match level.0 {
+        0xc200 => "12_2",
+        0xc100 => "12_1",
+        0xc000 => "12_0",
+        0xb100 => "11_1",
+        0xb000 => "11_0",
+        _ => "other",
+    }
+}
+
+/// Tries `create` at `first`, and at `fallback` if the first attempt fails.
+fn create_device_at_levels(
+    first: D3D_FEATURE_LEVEL,
+    fallback: D3D_FEATURE_LEVEL,
+    mut create: impl FnMut(D3D_FEATURE_LEVEL) -> windows::core::Result<Option<ID3D12Device>>,
+) -> windows::core::Result<ID3D12Device> {
+    match create(first) {
+        Ok(Some(device)) => {
+            tracing::info!(
+                feature_level = feature_level_name(first),
+                raw = first.0,
+                "host device: created at the preferred feature level"
+            );
+            Ok(device)
+        }
+        Ok(None) => Err(windows::core::Error::empty()),
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                "host device: D3D12CreateDevice failed at the preferred feature level; trying the fallback"
+            );
+            match create(fallback) {
+                Ok(Some(device)) => {
+                    tracing::info!(
+                        feature_level = feature_level_name(fallback),
+                        raw = fallback.0,
+                        "host device: created at the fallback feature level"
+                    );
+                    Ok(device)
+                }
+                Ok(None) => Err(windows::core::Error::empty()),
+                Err(fallback_error) => {
+                    tracing::warn!(
+                        %fallback_error,
+                        "host device: D3D12CreateDevice failed at the fallback feature level"
+                    );
+                    Err(fallback_error)
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn device_creation_falls_back_from_12_0_to_11_0_on_warp() {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory4};
+
+    // SAFETY: local WARP adapter; devices are released before returning.
+    unsafe {
+        let Ok(adapter) = CreateDXGIFactory1::<IDXGIFactory4>().and_then(|f| f.EnumWarpAdapter::<IDXGIAdapter1>()) else {
+            eprintln!("no WARP adapter: skipped");
+            return;
+        };
+        // Make the first attempt fail, then create for real through the fallback at FL 11_0.
+        let mut calls = Vec::new();
+        let device = create_device_at_levels(D3D_FEATURE_LEVEL_12_0, D3D_FEATURE_LEVEL_11_0, |level| {
+            calls.push(level.0);
+            if calls.len() == 1 {
+                return Err(windows::core::Error::new(DXGI_ERROR_UNSUPPORTED, "first attempt refused for the test"));
+            }
+            let mut device: Option<ID3D12Device> = None;
+            D3D12CreateDevice(&adapter, level, &mut device)?;
+            Ok(device)
+        })
+        .expect("FL 11_0 fallback should create a WARP device");
+        assert_eq!(calls, [D3D_FEATURE_LEVEL_12_0.0, D3D_FEATURE_LEVEL_11_0.0]);
+
+        // The fallback device answers the same host gates the gameplay device asks for.
+        let mut sm = D3D12_FEATURE_DATA_SHADER_MODEL { HighestShaderModel: D3D_SHADER_MODEL_6_6 };
+        device
+            .CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, (&raw mut sm).cast(), size_of_val(&sm) as u32)
+            .expect("WARP answers the shader model query");
+        eprintln!("WARP created via FL 11_0 fallback reports SM {:#x}", sm.HighestShaderModel.0);
+        assert!(
+            sm.HighestShaderModel.0 >= D3D_SHADER_MODEL_6_6.0,
+            "WARP fallback device reports SM {:#x} only",
+            sm.HighestShaderModel.0
+        );
+
+        let mesh = mesh_shader_support(&device);
+        eprintln!("WARP created via FL 11_0 fallback mesh_shader_support={mesh:?}");
+        assert!(mesh.is_some(), "WARP answers the OPTIONS7 / mesh tier query");
+
+        let mut options12 = D3D12_FEATURE_DATA_D3D12_OPTIONS12::default();
+        let barriers_query = device.CheckFeatureSupport(
+            D3D12_FEATURE_D3D12_OPTIONS12,
+            (&raw mut options12).cast(),
+            size_of_val(&options12) as u32,
+        );
+        if barriers_query.is_ok() && options12.EnhancedBarriersSupported.as_bool() {
+            if let Err(failure) = enhanced_barriers(&device) {
+                panic!("WARP reports enhanced barriers but the host barrier gate failed: {}", failure.error);
+            }
+        } else {
+            eprintln!("WARP does not report enhanced barriers; skipping the host barrier gate");
+        }
+
+        let flags = D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED
+            | D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED;
+        let desc = D3D12_VERSIONED_ROOT_SIGNATURE_DESC {
+            Version: D3D_ROOT_SIGNATURE_VERSION_1_1,
+            Anonymous: D3D12_VERSIONED_ROOT_SIGNATURE_DESC_0 {
+                Desc_1_1: D3D12_ROOT_SIGNATURE_DESC1 {
+                    Flags: flags,
+                    ..Default::default()
+                },
+            },
+        };
+        let mut blob = None;
+        let mut error = None;
+        match D3D12SerializeVersionedRootSignature(&desc, &mut blob, Some(&mut error)) {
+            Ok(()) => {
+                let blob = blob.expect("serialized root signature blob");
+                let bytes = std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
+                let root: ID3D12RootSignature = device
+                    .CreateRootSignature(0, bytes)
+                    .expect("WARP created from FL 11_0 accepts both direct-heap root flags");
+                drop(root);
+            }
+            Err(e) if e.code() == windows::Win32::Foundation::E_INVALIDARG => {
+                eprintln!(
+                    "this Windows runtime's root-signature serializer rejects direct-heap flags; skipped"
+                );
+            }
+            Err(e) => panic!("root signature serialization failed unexpectedly: {e}"),
+        }
+
+        // Both attempts refused: the error comes back.
+        let mut attempts = 0;
+        let failed = create_device_at_levels(D3D_FEATURE_LEVEL_12_0, D3D_FEATURE_LEVEL_11_0, |_| {
+            attempts += 1;
+            Err(windows::core::Error::new(DXGI_ERROR_UNSUPPORTED, "refused for the test"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(attempts, 2);
+        // The real FL 12_0 path on WARP still works, with FL 11_0 as fallback.
+        assert!(create_host_device_with(&adapter, D3D_FEATURE_LEVEL_12_0, D3D_FEATURE_LEVEL_11_0).is_ok());
     }
 }
 
