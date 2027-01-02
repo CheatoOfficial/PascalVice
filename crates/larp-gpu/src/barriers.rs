@@ -269,8 +269,11 @@ fn written_layout(layout: u32) -> bool {
 /// asks unordered access for.
 fn side(layout: u32, access: u32, sync: u32, depth_unordered: bool) -> (u32, u32, u32) {
     // (ALL names every stage: no other bit goes with it. NONE goes with no
-    // access.)
-    let with_copy = |sync: u32| if sync & SYNC_ALL != 0 || sync == SYNC_NONE { sync } else { sync | SYNC_COPY };
+    // access. SPLIT stands alone too, though both halves get the same wider
+    // layout and access.)
+    let with_copy = |sync: u32| {
+        if sync & SYNC_ALL != 0 || matches!(sync, SYNC_NONE | SYNC_SPLIT) { sync } else { sync | SYNC_COPY }
+    };
     let (layout, access, sync) = match layout {
         LAYOUT_DISPLAYED => (LAYOUT_COMMON, ACCESS_COMMON, SYNC_ALL),
         LAYOUT_UNORDERED_ACCESS if depth_unordered => {
@@ -3974,6 +3977,53 @@ mod tests {
 #[cfg(test)]
 mod copy_source_layout_tests {
     use super::*;
+
+    fn check_split_texture_widening(compute: bool) {
+        let shader = SYNC_COMPUTE_SHADING;
+        let widened = shader | SYNC_COPY;
+        for depth_unordered in [false, true] {
+            let prepare = |sync| {
+                let record = TextureRecord {
+                    sync,
+                    access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE],
+                    layout: [LAYOUT_UNORDERED_ACCESS, LAYOUT_GENERIC_READ],
+                    resource: 1,
+                    sub: WHOLE,
+                    flags: 0,
+                    _pad: 0,
+                };
+                let mut read = Read::default();
+                read.push_texture(0, std::ptr::null_mut(), &record, depth_unordered);
+                read.prepare_for_list(compute);
+                read.textures[0]
+            };
+            let begin = prepare([shader, SYNC_SPLIT]);
+            let end = prepare([SYNC_SPLIT, shader]);
+            let control = prepare([shader; 2]);
+            let (layout, access, before) = if depth_unordered {
+                (LAYOUT_COMMON, ACCESS_COMMON, widened)
+            } else {
+                (LAYOUT_UNORDERED_ACCESS, ACCESS_UNORDERED_ACCESS, shader)
+            };
+            for t in [begin, end, control] {
+                assert_eq!(t.layout, [layout, LAYOUT_GENERIC_READ]);
+                assert_eq!(t.access, [access, ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE]);
+            }
+            assert_eq!(begin.sync, [before, SYNC_SPLIT]);
+            assert_eq!(end.sync, [SYNC_SPLIT, widened]);
+            assert_eq!(control.sync, [before, widened]);
+        }
+    }
+
+    #[test]
+    fn split_texture_widening_on_direct_lists() {
+        check_split_texture_widening(false);
+    }
+
+    #[test]
+    fn split_texture_widening_on_compute_lists() {
+        check_split_texture_widening(true);
+    }
 
     #[test]
     fn copy_source_holds_only_compatible_layouts() {

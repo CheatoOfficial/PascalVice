@@ -21,7 +21,11 @@
 //!   plan keeps the maxima, counted by reason.
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
+
+use super::bitcode::{FxHashMap, FxHasher};
+
+type FxHashSet<K> = HashSet<K, std::hash::BuildHasherDefault<FxHasher>>;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -131,7 +135,7 @@ pub(super) fn plan(p: &Program, export_blocks: &HashSet<usize>, alloc_req: u16) 
     let &[(a, ri)] = &requests[..] else {
         return Err("requests");
     };
-    let mut def: HashMap<Value, (usize, usize)> = HashMap::new();
+    let mut def: FxHashMap<Value, (usize, usize)> = FxHashMap::default();
     for (b, blk) in p.blocks.iter().enumerate() {
         for (i, inst) in blk.insts.iter().enumerate() {
             for &(_, w) in &inst.writes {
@@ -178,7 +182,7 @@ pub(super) fn plan(p: &Program, export_blocks: &HashSet<usize>, alloc_req: u16) 
         _ => return Err(SHAPE),
     };
     // V and P: made outside the request block (not by its instructions, not by its joins)
-    let phis_a: HashSet<Value> = p.blocks[a].phis.iter().map(|phi| phi.value).collect();
+    let phis_a: FxHashSet<Value> = p.blocks[a].phis.iter().map(|phi| phi.value).collect();
     for v in [vertices, primitives] {
         if def.get(&v).is_some_and(|d| d.0 == a) || phis_a.contains(&v) {
             return Err(SHAPE);
