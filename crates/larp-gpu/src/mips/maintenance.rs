@@ -415,7 +415,7 @@ struct Refusals {
     pressure: Pressure,
     // (heap, hosted identity) -> (pool revision, retry frame). At most
     // four additions per frame, retained for at most sixteen frames.
-    seen: HashMap<(u64, usize), (u64, u64)>,
+    seen: FastMap<(u64, usize), (u64, u64)>,
     // A visit to another allocator page must not erase the continuation
     // for this one. Each cursor holds only numeric identities.
     resume_after: Vec<Option<(u64, usize)>>,

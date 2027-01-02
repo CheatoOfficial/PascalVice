@@ -342,7 +342,7 @@ pub(crate) fn collect_with(paths: &[PathBuf], options: CollectOptions) -> Result
         tracing::info!("loaded {} DXIL validation fingerprints from {}", prior.len(), path.display());
         prior
     } else {
-        Fingerprints::new()
+        Fingerprints::default()
     };
     let mut rows = Vec::new();
     let mut meta = Metadata::default();
@@ -549,7 +549,7 @@ mod tests {
             validation: Validation::Pass,
             live_fallback: false,
         };
-        let mut inventory = Inventory { rows: vec![row], meta, prior_validation: Fingerprints::new() };
+        let mut inventory = Inventory { rows: vec![row], meta, prior_validation: Fingerprints::default() };
         let finish = |i: &mut Inventory| i.finish_validation(Some(&path)).unwrap();
         assert_eq!(finish(&mut inventory), (1, 0));
         let prior = load_fingerprint_set(&path, &header);
@@ -574,7 +574,7 @@ mod tests {
         inventory.prior_validation = prior;
         inventory.rows[1].validation = Validation::Pass;
         assert_eq!(finish(&mut inventory), (1, 1));
-        assert_eq!(load_fingerprint_set(&path, &header), Fingerprints::from([digest, other]));
+        assert_eq!(load_fingerprint_set(&path, &header), Fingerprints::from_iter([digest, other]));
         std::fs::remove_file(path).unwrap();
     }
 
@@ -591,7 +591,7 @@ mod tests {
         assert!(load().is_empty());
         let mut meta = Metadata::default();
         meta.facts.insert("validator".into(), dll.to_string());
-        let hashes = Fingerprints::from([[3; 32], [1; 32], [2; 32]]);
+        let hashes = Fingerprints::from_iter([[3; 32], [1; 32], [2; 32]]);
         let mut inventory = Inventory { rows: vec![], meta, prior_validation: hashes.clone() };
         fs::write(&path, b"old").unwrap();
         inventory.finish_validation(Some(&path)).unwrap();
@@ -642,7 +642,7 @@ mod tests {
     #[test]
     fn replacement_failure_cannot_be_hidden() {
         let mut details = BTreeMap::new();
-        let rows = observe(b"invalid", [1; 32], false, false, &mut None, &Fingerprints::new(), &mut details);
+        let rows = observe(b"invalid", [1; 32], false, false, &mut None, &Fingerprints::default(), &mut details);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].status, Status::NotDxbc);
         assert!(rows[0].body.is_none() && rows[0].abi.is_none() && rows[0].dxil.is_none());

@@ -1,7 +1,7 @@
 //! Best-effort maintenance after a clean startup checkpoint. No directory
 //! walk, payload read or delete runs on the writer or progress thread.
 
-use std::collections::{HashMap, HashSet};
+use crate::host::{FastMap as HashMap, FastSet as HashSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -111,7 +111,7 @@ fn ordinary(meta: &fs::Metadata) -> bool {
 // may be the sole owner of a blob. An empty current manifest isn't proof
 // that the title's graphics pipelines were successfully described.
 fn live_set(current: &Path, decode: Decode, idle: fn() -> bool) -> GcResult<HashSet<Key>> {
-    let mut live = HashSet::new();
+    let mut live = HashSet::default();
     let mut found = false;
     let root = current.parent().ok_or("missing blob directory")?;
     for file in fs::read_dir(root).map_err(|_| "unreadable manifest directory")? {
@@ -162,7 +162,7 @@ const MAX_HISTORY: usize = 2_000_000;
 fn graphics_history(path: &Path) -> GcResult<HashSet<Key>> {
     let meta = match fs::symlink_metadata(path) {
         Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::default()),
         Err(_) => return Err("unreadable graphics history"),
     };
     if !ordinary(&meta) || !meta.is_file() || meta.len() > (MAX_HISTORY * 16 + 40) as u64 {

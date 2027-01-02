@@ -3,6 +3,30 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet, VecDeque};
+
+#[derive(Default)]
+struct FxHasher(u64);
+
+impl std::hash::Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+type FastSet<K> = HashSet<K, std::hash::BuildHasherDefault<FxHasher>>;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -246,7 +270,7 @@ pub fn run(
     let threads = worker_threads(
         jobs, logical, pipelines, emit::host_is_amd(), larp_gpu::pipeline::compile_slots,
     );
-    let seen = Mutex::new(HashSet::new());
+    let seen = Mutex::new(FastSet::default());
     let total = Mutex::new(Tally::default());
     for root in &paths {
         for entry in walkdir::WalkDir::new(root)
@@ -368,7 +392,7 @@ pub fn run(
 fn translate(
     source: &Source,
     path: &Path,
-    seen: &Mutex<HashSet<blake3::Hash>>,
+    seen: &Mutex<FastSet<blake3::Hash>>,
     t: &mut Tally,
     checks: &mut Checks,
 ) {
@@ -745,7 +769,7 @@ fn tally_resources(p: &NativeProgram, r: &resource::Resources, t: &mut Tally) {
     t.scalar += r.scalar.len();
     t.dynamic += r.scalar.iter().filter(|s| s.1.dynamic.is_some()).count();
     let address = |load| r.scalar.iter().find(|s| s.0 == load).map(|s| s.1);
-    let mut traced = HashSet::new();
+    let mut traced = FastSet::default();
     for leaf in r.descriptors.iter().flat_map(|d| d.source.leaves()) {
         let a = match *leaf {
             resource::Source::Loaded { load, .. } | resource::Source::Fetched { load, .. } => {
@@ -788,7 +812,7 @@ fn tally_resources(p: &NativeProgram, r: &resource::Resources, t: &mut Tally) {
             .filter(|l| l.root == RootType::Constants)
             .map(|l| l.user_data),
     );
-    let listed: HashSet<u8> = p.used.iter().map(|u| u.user_data).collect();
+    let listed: FastSet<u8> = p.used.iter().map(|u| u.user_data).collect();
     t.used += p.used.len();
     // Immediate samplers are literals in the code: the distinct sampler
     // values (decoded) are matched against the listed entries, which do not
@@ -934,7 +958,7 @@ fn worker_threads(
 // Both offline caches store a scope header, fixed-width fingerprints and a
 // trailing BLAKE3 checksum. Treat missing, oversized or corrupt data as cold.
 const MAX_FINGERPRINTS: usize = 1 << 20;
-type Fingerprints = HashSet<[u8; 32]>;
+type Fingerprints = FastSet<[u8; 32]>;
 
 fn load_fingerprints(path: &Path, scope: blake3::Hash) -> Fingerprints {
     load_fingerprint_set(path, scope.as_bytes())

@@ -16,11 +16,11 @@
 //! views of a stage's lists, root views).
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use crate::descriptor::View;
+use crate::host::FastMap;
 
 /// Why a placed texture view's host slot reads nothing (0: it does not).
 /// Registry: no entry at the address; an entry of another description;
@@ -196,10 +196,10 @@ struct Totals {
     entries: [u64; REASONS],
     binds: [u64; REASONS],
     /// Entries by program (stage and hash), by why; since the last line.
-    programs: HashMap<String, [u64; REASONS]>,
+    programs: FastMap<String, [u64; REASONS]>,
     /// Lines logged in full, in all and per program (since the start).
     logged: u64,
-    logged_by: HashMap<String, u64>,
+    logged_by: FastMap<String, u64>,
 }
 
 static TOTALS: Mutex<Option<Totals>> = Mutex::new(None);
@@ -207,8 +207,8 @@ static TOTALS: Mutex<Option<Totals>> = Mutex::new(None);
 static BUFFER_TOTALS: Mutex<Option<Totals>> = Mutex::new(None);
 /// Entries read raw through a structured view ([`MISMATCH`]), by program,
 /// and root views made null, by program and why; since the last line.
-static MISMATCH_TOTALS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
-static ROOT_TOTALS: Mutex<Option<HashMap<String, [u64; REASONS]>>> = Mutex::new(None);
+static MISMATCH_TOTALS: Mutex<Option<FastMap<String, u64>>> = Mutex::new(None);
+static ROOT_TOTALS: Mutex<Option<FastMap<String, [u64; REASONS]>>> = Mutex::new(None);
 
 /// Typed buffer views made, since the last line: not on an element of
 /// their copy, made on a buffer of the same bytes on the grid
@@ -257,7 +257,7 @@ pub(crate) fn root_made(stage: &str, hash: &str) {
         return;
     }
     let mut t = ROOT_TOTALS.lock().unwrap_or_else(|e| e.into_inner());
-    t.get_or_insert_with(HashMap::new).entry(format!("{stage} {hash}")).or_default()
+    t.get_or_insert_with(FastMap::default).entry(format!("{stage} {hash}")).or_default()
         [usize::from(why).min(REASONS - 1)] += 1;
 }
 /// Stage binds counted, for the line's denominator.
@@ -270,7 +270,7 @@ pub(crate) fn end(stage: &str, hash: &str) {
     let mismatched = MISMATCH_STAGE.replace(0);
     if mismatched > 0 {
         let mut t = MISMATCH_TOTALS.lock().unwrap_or_else(|e| e.into_inner());
-        *t.get_or_insert_with(HashMap::new).entry(format!("{stage} {hash}")).or_default() += mismatched;
+        *t.get_or_insert_with(FastMap::default).entry(format!("{stage} {hash}")).or_default() += mismatched;
     }
     let buffers = BUFFER_STAGE.with_borrow_mut(std::mem::take);
     if !buffers.is_empty() {
@@ -306,21 +306,23 @@ pub(crate) fn end(stage: &str, hash: &str) {
     }
     for (why, s) in seen.iter().map(|s| (usize::from(s.why).min(REASONS - 1), s)) {
         t.entries[why] += 1;
-        let each = t.logged_by.entry(program.clone()).or_default();
-        if t.logged < LOGGED && *each < LOGGED_EACH {
-            t.logged += 1;
-            *each += 1;
-            if let View::Placed(_, resource, desc) = &s.view {
-                tracing::warn!(
-                    program = %program,
-                    root = s.slot,
-                    offset = s.offset,
-                    why = NAMES[why],
-                    address = format_args!("{:#x}", u64::from(desc[10]) | u64::from(desc[11]) << 32),
-                    view = ?&desc[..10],
-                    resource = ?resource,
-                    "placed texture view: a draw reads one made null"
-                );
+        if t.logged < LOGGED {
+            let each = t.logged_by.entry(program.clone()).or_default();
+            if *each < LOGGED_EACH {
+                t.logged += 1;
+                *each += 1;
+                if let View::Placed(_, resource, desc) = &s.view {
+                    tracing::warn!(
+                        program = %program,
+                        root = s.slot,
+                        offset = s.offset,
+                        why = NAMES[why],
+                        address = format_args!("{:#x}", u64::from(desc[10]) | u64::from(desc[11]) << 32),
+                        view = ?&desc[..10],
+                        resource = ?resource,
+                        "placed texture view: a draw reads one made null"
+                    );
+                }
             }
         }
     }

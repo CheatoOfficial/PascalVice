@@ -210,7 +210,7 @@ impl WarmedPipelines {
     fn open(dir: &Path, bucket: blake3::Hash, force: Option<&str>, evidence: bool) -> Self {
         let path = dir.join(format!("{WARM_PREFIX}{}.bin", bucket.to_hex()));
         let prior = if evidence || force == Some("1") {
-            super::Fingerprints::new()
+            super::Fingerprints::default()
         } else {
             super::load_fingerprints(&path, bucket)
         };

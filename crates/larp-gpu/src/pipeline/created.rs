@@ -39,6 +39,7 @@
 //! short), and the next append writes over it.
 
 use std::borrow::Cow;
+use crate::host::FastSet;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
@@ -151,14 +152,14 @@ impl Record {
 /// by hash); and the pipelines a draw asked a quad mask variant of.
 #[derive(Default)]
 struct Noted {
-    keys: HashSet<String>,
+    keys: FastSet<String>,
     fresh: Vec<(String, Vec<u8>)>,
-    shaders: HashSet<String>,
+    shaders: FastSet<String>,
     // The shared shader already owns its immutable container until the end of the run.
     fresh_shaders: Vec<Arc<Shader>>,
-    quads: HashSet<String>,
+    quads: FastSet<String>,
     fresh_quads: Vec<String>,
-    drawn: HashSet<String>,
+    drawn: FastSet<String>,
     fresh_drawn: Vec<String>,
 }
 

@@ -35,7 +35,7 @@
 //! off; `verify` makes each pipeline the manifest would pass over anyway and
 //! warns of an entry whose name differs. Any other value warns and is on.
 
-use std::collections::HashMap;
+use crate::host::FastMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -609,7 +609,7 @@ pub(crate) fn warm_decision(mode: Mode, warming: bool, listed: bool, on_disk: bo
 pub(crate) static SKIPPED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static MISMATCHED: AtomicU64 = AtomicU64::new(0);
 
-type Entries = HashMap<[u8; 16], [u8; 16]>;
+type Entries = FastMap<[u8; 16], [u8; 16]>;
 
 struct Loaded {
     generation: u64,
@@ -713,7 +713,7 @@ fn load_from(dir: &Path, identity: [u8; IDENTITY], mode: Mode) -> (Loaded, &'sta
             }
             (entries, "current")
         }
-        Err(reason) => (Entries::new(), reason),
+        Err(reason) => (Entries::default(), reason),
     };
     let state = Mutex::new(State { entries, dirty: false });
     let loaded = Loaded {
@@ -875,7 +875,7 @@ fn decode(bytes: &[u8], identity: &[u8; IDENTITY]) -> Option<Entries> {
     if !matches_header(header, identity) || !tail.is_empty() || blake3::hash(body).as_bytes() != digest {
         return None;
     }
-    let mut entries = Entries::with_capacity(records.len());
+    let mut entries = Entries::with_capacity_and_hasher(records.len(), Default::default());
     let mut previous = None;
     for record in records {
         let (key, name) = record.split_first_chunk::<16>()?;
@@ -1866,7 +1866,7 @@ mod tests {
             let (loaded, _) = load_from(&dir, id, Mode::On);
             assert!(state(&loaded).entries.is_empty());
             assert!(flush_loaded(&loaded).is_none());
-            *state(&loaded) = State { entries: Entries::from([(name(1), blob)]), dirty: true };
+            *state(&loaded) = State { entries: Entries::from_iter([(name(1), blob)]), dirty: true };
             assert_eq!(flush_loaded(&loaded).unwrap()?, 1);
         }
         for (id, blob) in [(a, name(2)), (b, name(3))] {
@@ -1900,7 +1900,7 @@ mod tests {
         assert_eq!(loaded.path, dir.join(format!("warm-manifest-v2-{hex}.bin")));
         assert!(state(&loaded).entries.is_empty());
         assert!(flush_loaded(&loaded).is_none());
-        *state(&loaded) = State { entries: Entries::from([(name(1), name(3))]), dirty: true };
+        *state(&loaded) = State { entries: Entries::from_iter([(name(1), name(3))]), dirty: true };
         // Block the final rename after the temporary file was written.
         std::fs::create_dir(&loaded.path)?;
         assert!(flush_loaded(&loaded).unwrap().is_err());
@@ -1944,10 +1944,10 @@ mod tests {
             let listed = state(&loaded).entries.contains_key(&name(1));
             assert_eq!(warm_decision(loaded.mode, true, listed, true), Warm::Normal);
             assert!(flush_loaded(&loaded).is_none());
-            *state(&loaded) = State { entries: Entries::from([(name(1), name(4))]), dirty: true };
+            *state(&loaded) = State { entries: Entries::from_iter([(name(1), name(4))]), dirty: true };
             assert_eq!(flush_loaded(&loaded).unwrap()?, 1);
             let (recovered, _) = load_from(&dir, id, Mode::On);
-            assert_eq!(state(&recovered).entries, Entries::from([(name(1), name(4))]));
+            assert_eq!(state(&recovered).entries, Entries::from_iter([(name(1), name(4))]));
             assert!(flush_loaded(&recovered).is_none());
         }
         std::fs::remove_dir_all(dir)
@@ -1995,7 +1995,7 @@ mod tests {
     fn manifest_only_checkpoint_retries_after_a_write_error() -> io::Result<()> {
         let nonce = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!("larp-checkpoint-{}-{nonce}", std::process::id()));
-        let entries = Entries::from([(name(1), name(2))]);
+        let entries = Entries::from_iter([(name(1), name(2))]);
         let (loaded, _) = load_from(&dir, [7; IDENTITY], Mode::On);
         *state(&loaded) = State { entries: entries.clone(), dirty: true };
         // A file in the directory's place forces a real failed write.
@@ -2025,7 +2025,7 @@ mod tests {
         assert_eq!(bytes, encode(&identity, entries.iter().rev().copied().collect()));
         assert_eq!(decode(&bytes, &[8u8; IDENTITY]), None);
         let empty = encode(&identity, vec![]);
-        assert_eq!(decode(&empty, &identity), Some(Entries::new()));
+        assert_eq!(decode(&empty, &identity), Some(Entries::default()));
 
         let dir = fixture("replace")?;
         let path = manifest_path(&dir, &identity);
@@ -2079,7 +2079,7 @@ mod tests {
         let key = "0123456789abcdef0123456789abcdef";
         let name = "fedcba9876543210fedcba9876543210";
         assert_eq!(hex16(key).map(|b| to_hex(&b)).as_deref(), Some(key));
-        let mut entries = Entries::new();
+        let mut entries = Entries::default();
         assert!(note_into(&mut entries, key, name));
         assert!(!note_into(&mut entries, key, name), "the same entry is no change");
         for bad in [
@@ -2102,7 +2102,7 @@ mod tests {
         let key = "0123456789abcdef0123456789abcdef";
         let name = "fedcba9876543210fedcba9876543210";
         let later = "00112233445566778899aabbccddeeff";
-        let mut entries = Entries::new();
+        let mut entries = Entries::default();
         assert!(!described_into(&mut entries, key, Some(name), true));
         assert!(described_into(&mut entries, key, Some(name), false));
         assert!(!described_into(&mut entries, key, None, false));

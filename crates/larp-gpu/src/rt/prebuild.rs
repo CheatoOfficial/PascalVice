@@ -2,13 +2,15 @@
 //! paths opt in. The empty structure is always sized directly at startup.
 
 use std::collections::HashMap;
-use std::hash::{BuildHasher, RandomState};
+use std::hash::BuildHasher;
 #[cfg(feature = "diagnostics")]
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 use smallvec::SmallVec;
 use windows::Win32::Graphics::Direct3D12::*;
+
+use crate::host::FastHash;
 
 type Inputs = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS;
 type Geometry = D3D12_RAYTRACING_GEOMETRY_DESC;
@@ -76,7 +78,7 @@ fn shape(inputs: &Inputs, geometries: &[Geometry]) -> Option<Key> {
 // The map compares full slices, including on hash collisions. The clock
 // shares their allocation and can sweep reference bits without rehashing.
 #[derive(Default)]
-struct Clock<S = RandomState> {
+struct Clock<S = FastHash> {
     entries: HashMap<Arc<[u64]>, (Info, usize), S>,
     slots: Vec<(Arc<[u64]>, bool)>,
     hand: usize,

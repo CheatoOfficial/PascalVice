@@ -4235,7 +4235,8 @@ fn subrender_defer_wake_enabled() -> bool {
 /// (34 of 87 launches vs 0 of 86 with it off, GTX 1080 Ti), at no measured fps cost.
 fn lighting_split_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| default_off(std::env::var("LARP_LIGHTING_SPLIT").ok().as_deref()))
+    // The unit tests drive the split itself, so they run with it on.
+    *ON.get_or_init(|| cfg!(test) || default_off(std::env::var("LARP_LIGHTING_SPLIT").ok().as_deref()))
 }
 
 fn allow_three_way(sync: ThreeWaySync, toggle: Option<&str>) -> bool {
