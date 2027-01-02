@@ -72,6 +72,19 @@ A community workaround keeps the game on the HDD and moves those items to an SSD
 
 The package carries AMD's FidelityFX SDK 2.4.0 runtime (upscaler 4.1.2, frame generation 4.0.2), Intel's XeSS SDK 3.0.2 and NVIDIA Streamline 2.14.16 support (the NVIDIA DLLs are not redistributed). AMD's loader picks the newest FSR upscaler the card offers: FSR 4.x on supported AMD cards (the SDK 2.4.0 notes list RDNA 2 / RX 6000 and newer; RX 6000 has not been verified with PascalVice yet), otherwise FSR 3.1 on GTX 10, RX 580, RDNA 1 and other cards. FSR frame generation runs at 2x only (one generated frame per real frame). The engine logs name the versions the runtimes offer.
 
+## High-end PC tuning (optional)
+
+The launcher defaults target the tested 6 GB card. On a high-VRAM/high-RAM PC these optional engine switches can be added to `PascalVice.ini` in the `LARP_NAME = value` extras section the launcher writes (launcher extras override its built-in switches; inherited `LARP_*` environment variables are ignored by the launcher):
+
+- `VICE_CONSOLE=series-x` (environment variable, set before starting `PascalVice.exe`): run both shader preparation and the game as Xbox Series X instead of the default Series S. This is an opt-in test override; Series X is not yet GPU-validated in PascalVice.
+- `LARP_KEPT_MIPS_MB = <MiB>`: override the kept texture mip cache. The default is `target / 24`, clamped to 128 MiB..2 GiB now (an 8 GB card stays around 320 MiB; a 32 GB card can reach ~1.3 GiB). Untested on 16/32 GB cards; watch VRAM pressure and drop it if stability suffers.
+- `LARP_DSTORAGE_CACHE_GB = <GiB>`: BCPack decoded-result cache on disk (not VRAM). The default now scales with installed RAM: 16 GiB up to 32 GiB RAM, 32 GiB above 32 GiB, 64 GiB above 64 GiB. The existing free-space floor still trims it (about 10% of the volume, clamped to 12..16 GiB); allow the free disk space if you raise it.
+- `LARP_INFLATE_CACHE_MB = <MiB>`: decoded zlib working set in system RAM. The default is 192 MiB at 15+ GiB RAM, 512 MiB at 24+ GiB, 768 MiB at 48+ GiB, and 1.5 GiB at 128+ GiB; an explicit value is capped at 2048 MiB.
+- `LARP_PIPELINE_WORKERS`, `LARP_PRELOAD_THREADS`, `LARP_IN_WORLD_PIPELINE_WORKERS`: pipeline compile worker counts. On 16+ logical CPUs with 32 GiB+ RAM the engine's own defaults scale up to 24 startup/hold workers and 3 in-world workers on a 32-thread / 256 GiB PC. The 0.9.24 launcher pins 4 / 4 / 2; lines in `PascalVice.ini` override those pins. Higher in-world concurrency can contend with the title's threads; test one change at a time.
+- `LARP_THIN_THREADS` (default 8 on 32 threads, explicit up to 32) and `LARP_TEXEVENT_THREADS` (default 4, explicit 1..8) are list-translator and texture-event reader counts for testing multi-core scaling.
+
+These knobs are optional and only source/unit tested; the large-card values still need GPU validation on a 32 GB card. The 8 GB kept-mip default is unchanged. Keep a log and change one setting at a time.
+
 ## Known problems and what we know so far
 
 Measured on a GTX 1080 Ti unless noted. Other cards can behave differently.
